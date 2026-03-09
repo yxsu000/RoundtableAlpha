@@ -1,0 +1,140 @@
+# 数据源配置
+data_sources:
+  # 东方财富数据源
+  eastmoney:
+    enabled: true
+    base_url: "https://push2.eastmoney.com"
+    timeout: 30
+
+  # Tushare数据源
+  tushare:
+    enabled: false
+    token: ""  # 填入你的Tushare Token
+    timeout: 30
+
+  # AkShare (无需配置，直接使用)
+  akshare:
+    enabled: true
+
+# LLM配置
+llm:
+  # 默认使用的提供商: openai, claude, qwen, deepseek
+  provider: "openai"
+
+  # OpenAI配置
+  openai:
+    api_key: ""  # 填入你的API Key，或使用环境变量 ${OPENAI_API_KEY}
+    base_url: ""  # 可选，用于代理或自定义端点
+    model: "gpt-4"
+    temperature: 0.7
+    max_tokens: 4000
+
+  # Claude配置
+  claude:
+    api_key: ""
+    model: "claude-3-sonnet-20240229"
+    temperature: 0.7
+    max_tokens: 4000
+
+  # 通义千问配置
+  qwen:
+    api_key: ""
+    model: "qwen-turbo"
+    temperature: 0.7
+    max_tokens: 4000
+
+  # DeepSeek配置
+  deepseek:
+    api_key: ""
+    base_url: "https://api.deepseek.com"
+    model: "deepseek-chat"
+    temperature: 0.7
+    max_tokens: 4000
+
+# 分析配置
+analysis:
+  # 持仓分析配置
+  position:
+    benchmark: "000300"  # 基准指数，沪深300
+    risk_free_rate: 0.03  # 无风险利率
+
+  # 大盘分析配置
+  market:
+    indices:
+      - code: "000001"
+        name: "上证指数"
+      - code: "399001"
+        name: "深证成指"
+      - code: "399006"
+        name: "创业板指"
+      - code: "000300"
+        name: "沪深300"
+      - code: "000016"
+        name: "上证50"
+
+  # 个股分析配置
+  stock:
+    default_indicators:
+      - "MA5"
+      - "MA10"
+      - "MA20"
+      - "MA60"
+      - "MACD"
+      - "KDJ"
+      - "RSI"
+      - "BOLL"
+
+# 存储配置
+storage:
+  type: "sqlite"  # sqlite 或 postgresql
+  sqlite:
+    path: "./data/stock_analysis.db"
+  postgresql:
+    host: "localhost"
+    port: 5432
+    database: "stock_analysis"
+    user: ""
+    password: ""
+
+# 缓存配置
+cache:
+  enabled: true
+  type: "file"  # file 或 redis
+  file:
+    path: "./data/cache"
+  redis:
+    host: "localhost"
+    port: 6379
+    db: 0
+  expire:
+    market_data: 3600  # 行情数据缓存1小时
+    financial_data: 86400  # 财务数据缓存1天
+    news_data: 1800  # 新闻数据缓存30分钟
+
+# 日志配置
+logging:
+  level: "INFO"  # DEBUG, INFO, WARNING, ERROR
+  format: "{time:YYYY-MM-DD HH:mm:ss} | {level: <8} | {name}:{function}:{line} - {message}"
+  file:
+    enabled: true
+    path: "./logs/app.log"
+    rotation: "10 MB"
+    retention: "30 days"
+  console:
+    enabled: true
+    colorize: true
+
+# 任务调度配置
+scheduler:
+  enabled: false
+  jobs:
+    # 每日数据更新
+    daily_update:
+      enabled: true
+      cron: "0 18 * * *"  # 每天18:00
+      description: "每日行情数据更新"
+    # 盘中监控
+    intraday_monitor:
+      enabled: false
+      interval: 300  # 5分钟
+      description: "盘中实时监控"

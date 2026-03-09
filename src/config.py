@@ -1,0 +1,181 @@
+"""
+配置管理模块
+"""
+
+from typing import Any, Dict, Optional
+from pathlib import Path
+import os
+import yaml
+from dotenv import load_dotenv
+
+from src.utils.logger import get_logger
+
+logger = get_logger(__name__)
+
+
+class Config:
+    """配置管理类"""
+
+    _instance = None
+    _config: Dict[str, Any] = {}
+
+    def __new__(cls):
+        if cls._instance is None:
+            cls._instance = super().__new__(cls)
+        return cls._instance
+
+    def __init__(self):
+        if not self._config:
+            self._load_config()
+
+    def _load_config(self):
+        """加载配置文件"""
+        # 先加载 .env 文件
+        load_dotenv()
+
+        # 默认配置文件路径
+        config_paths = [
+            Path("config/config.yaml"),
+            Path("config/config.yml"),
+            Path.home() / ".stock_analysis" / "config.yaml",
+        ]
+
+        # 查找配置文件
+        config_file = None
+        for path in config_paths:
+            if path.exists():
+                config_file = path
+                break
+
+        if config_file:
+            try:
+                with open(config_file, "r", encoding="utf-8") as f:
+                    self._config = yaml.safe_load(f) or {}
+                logger.info(f"加载配置文件: {config_file}")
+            except Exception as e:
+                logger.error(f"加载配置文件失败: {e}")
+                self._config = {}
+        else:
+            logger.warning("未找到配置文件，使用默认配置")
+            self._config = self._default_config()
+
+        # 加载环境变量
+        self._load_env()
+
+    def _default_config(self) -> Dict[str, Any]:
+        """默认配置"""
+        return {
+            "data_sources": {
+                "eastmoney": {"enabled": True},
+                "akshare": {"enabled": True},
+            },
+            "llm": {
+                "provider": "openai",
+                "openai": {
+                    "model": "gpt-4",
+                    "temperature": 0.7,
+                    "max_tokens": 4000,
+                },
+            },
+            "analysis": {
+                "position": {
+                    "benchmark": "000300",
+                    "risk_free_rate": 0.03,
+                },
+            },
+            "storage": {
+                "type": "sqlite",
+                "sqlite": {"path": "./data/stock_analysis.db"},
+            },
+            "logging": {
+                "level": "INFO",
+            },
+        }
+
+    def _load_env(self):
+        """加载环境变量覆盖配置"""
+        # OpenAI
+        if os.getenv("OPENAI_API_KEY"):
+            self._config.setdefault("llm", {}).setdefault("openai", {})
+            self._config["llm"]["openai"]["api_key"] = os.getenv("OPENAI_API_KEY")
+
+        # Claude
+        if os.getenv("ANTHROPIC_API_KEY"):
+            self._config.setdefault("llm", {}).setdefault("claude", {})
+            self._config["llm"]["claude"]["api_key"] = os.getenv("ANTHROPIC_API_KEY")
+
+        # Qwen
+        if os.getenv("QWEN_API_KEY"):
+            self._config.setdefault("llm", {}).setdefault("qwen", {})
+            self._config["llm"]["qwen"]["api_key"] = os.getenv("QWEN_API_KEY")
+
+        # Tushare
+        if os.getenv("TUSHARE_TOKEN"):
+            self._config.setdefault("data_sources", {}).setdefault("tushare", {})
+            self._config["data_sources"]["tushare"]["token"] = os.getenv("TUSHARE_TOKEN")
+
+    def get(self, key: str, default: Any = None) -> Any:
+        """
+        获取配置项
+
+        Args:
+            key: 配置键，支持点分隔符
+            default: 默认值
+
+        Returns:
+            配置值
+        """
+        keys = key.split(".")
+        value = self._config
+
+        for k in keys:
+            if isinstance(value, dict) and k in value:
+                value = value[k]
+            else:
+                return default
+
+        return value
+
+    def set(self, key: str, value: Any):
+        """
+        设置配置项
+
+        Args:
+            key: 配置键，支持点分隔符
+            value: 配置值
+        """
+        keys = key.split(".")
+        config = self._config
+
+        for k in keys[:-1]:
+            config = config.setdefault(k, {})
+
+        config[keys[-1]] = value
+
+    def reload(self):
+        """重新加载配置"""
+        self._config = {}
+        self._load_config()
+
+    @property
+    def all(self) -> Dict[str, Any]:
+        """获取所有配置"""
+        return self._config.copy()
+
+
+# 全局配置实例
+config = Config()
+
+
+def get_config(key: str, default: Any = None) -> Any:
+    """
+    获取配置项的便捷函数
+
+    Args:
+        key: 配置键
+        default: 默认值
+
+    Returns:
+        配置值
+    """
+    return config.get(key, default)

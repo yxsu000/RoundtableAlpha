@@ -114,6 +114,11 @@ class Config:
             self._config.setdefault("data_sources", {}).setdefault("tushare", {})
             self._config["data_sources"]["tushare"]["token"] = os.getenv("TUSHARE_TOKEN")
 
+        # Tavily
+        if os.getenv("TAVILY_API_KEY"):
+            self._config.setdefault("search", {}).setdefault("tavily", {})
+            self._config["search"]["tavily"]["api_key"] = os.getenv("TAVILY_API_KEY")
+
     def get(self, key: str, default: Any = None) -> Any:
         """
         获取配置项

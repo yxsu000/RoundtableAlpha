@@ -203,53 +203,53 @@ if __name__ == "__main__":
     print("\n[测试 1] 获取股票日 K 线数据 (600519 - 贵州茅台)")
     try:
         df = collector.get_stock_daily(code="600519")
-        print(f"  ✓ 成功获取 {len(df)} 条数据")
+        print(f"  [OK] 成功获取 {len(df)} 条数据")
         print(f"  列名：{list(df.columns[:8])}")
         print(f"  日期范围：{df['date'].min()} 至 {df['date'].max()}")
     except Exception as e:
-        print(f"  ✗ 失败：{e}")
+        print(f"  [X] 失败：{e}")
 
     # 测试 2: 股票信息
     print("\n[测试 2] 获取股票信息 (600519)")
     try:
         info = collector.get_stock_info("600519")
-        print(f"  ✓ 成功获取信息，共 {len(info)} 项")
+        print(f"  [OK] 成功获取信息，共 {len(info)} 项")
         for k, v in list(info.items())[:5]:
             print(f"    {k}: {v}")
     except Exception as e:
-        print(f"  ✗ 失败：{e}")
+        print(f"  [X] 失败：{e}")
 
     # 测试 3: 指数数据
     print("\n[测试 3] 获取指数数据 (000001 - 上证指数)")
     try:
         df = collector.get_index_daily(code="000001")
-        print(f"  ✓ 成功获取 {len(df)} 条数据")
+        print(f"  [OK] 成功获取 {len(df)} 条数据")
     except Exception as e:
-        print(f"  ✗ 失败：{e}")
+        print(f"  [X] 失败：{e}")
 
     # 测试 4: 实时行情
     print("\n[测试 4] 获取实时行情")
     try:
         df = collector.get_realtime_quote(["600519", "000858"])
-        print(f"  ✓ 成功获取 {len(df)} 条行情数据")
+        print(f"  [OK] 成功获取 {len(df)} 条行情数据")
     except Exception as e:
-        print(f"  ✗ 失败：{e}")
+        print(f"  [X] 失败：{e}")
 
     # 测试 5: 北向资金
     print("\n[测试 5] 获取北向资金数据")
     try:
         df = collector.get_north_flow()
-        print(f"  ✓ 成功获取 {len(df)} 条北向资金数据")
+        print(f"  [OK] 成功获取 {len(df)} 条北向资金数据")
     except Exception as e:
-        print(f"  ✗ 失败：{e}")
+        print(f"  [X] 失败：{e}")
 
     # 测试 6: 板块列表
     print("\n[测试 6] 获取板块列表")
     try:
         df = collector.get_sector_list()
-        print(f"  ✓ 成功获取 {len(df)} 个板块")
+        print(f"  [OK] 成功获取 {len(df)} 个板块")
     except Exception as e:
-        print(f"  ✗ 失败：{e}")
+        print(f"  [X] 失败：{e}")
 
     print("\n" + "=" * 60)
     print("测试完成")

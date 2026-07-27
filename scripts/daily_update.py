@@ -1,0 +1,119 @@
+"""
+DuckDB 本地数仓每日增量更新脚本。
+"""
+
+import sys
+import os
+from pathlib import Path
+import argparse
+from datetime import datetime
+import json
+
+# 设置控制台编码
+if sys.platform == 'win32':
+    os.system('chcp 65001 > nul')
+
+sys.path.insert(0, str(Path(__file__).parent.parent))
+
+from src.data.pipelines.daily_update_pipeline import DailyUpdatePipeline
+from src.utils.logger import get_logger
+
+logger = get_logger(__name__)
+
+
+def parse_args():
+    """解析命令行参数"""
+    parser = argparse.ArgumentParser(description="DuckDB 数据仓每日更新")
+    parser.add_argument(
+        "--stocks",
+        type=str,
+        default=None,
+        help="股票代码列表，逗号分隔，如: 000001,600519,000002"
+    )
+    parser.add_argument(
+        "--config",
+        type=str,
+        default=None,
+        help="股票池配置文件（每行一个代码）"
+    )
+    parser.add_argument(
+        "--trade-date",
+        type=str,
+        default=None,
+        help="指定更新日期，如 2026-07-16"
+    )
+    parser.add_argument(
+        "--db-path",
+        type=str,
+        default="./data/warehouse/stock.duckdb",
+        help="DuckDB 数据文件路径"
+    )
+    return parser.parse_args()
+
+
+def load_stock_list(config_file: str = None) -> list:
+    """加载股票列表"""
+    # 从配置文件加载
+    if config_file:
+        with open(config_file, 'r', encoding='utf-8') as f:
+            return [line.strip() for line in f if line.strip()]
+
+    # 默认股票池（可自定义）
+    # 这里放一些常用股票作为默认值
+    default_stocks = [
+        # 银行
+        "000001",  # 平安银行
+        "600036",  # 招商银行
+        "601398",  # 工商银行
+        # 白酒
+        "600519",  # 贵州茅台
+        "000568",  # 泸州老窖
+        # 科技
+        "000063",  # 中兴通讯
+        "002415",  # 海康威视
+        # 新能源
+        "300750",  # 宁德时代
+        "002594",  # 比亚迪
+        # 医药
+        "600276",  # 恒瑞医药
+        "000538",  # 云南白药
+    ]
+    return default_stocks
+
+
+def main():
+    """主函数"""
+    args = parse_args()
+
+    print("\n" + "="*60)
+    print("DuckDB 本地数仓每日更新")
+    print("="*60)
+    print(f"运行时间: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
+
+    # 加载股票列表
+    if args.stocks:
+        stocks = [s.strip() for s in args.stocks.split(",")]
+    elif args.config:
+        stocks = load_stock_list(args.config)
+    else:
+        stocks = load_stock_list()
+
+    print(f"股票池: {len(stocks)} 只股票")
+    print(f"股票列表: {stocks[:10]}{'...' if len(stocks) > 10 else ''}")
+    print("="*60)
+
+    result = DailyUpdatePipeline(db_path=args.db_path).run(
+        trade_date=args.trade_date,
+        codes=stocks,
+    )
+
+    print("\n" + "="*60)
+    print("更新结果汇总")
+    print("="*60)
+    print(json.dumps(result, ensure_ascii=False, default=str, indent=2))
+    return bool(result.get("success"))
+
+
+if __name__ == "__main__":
+    success = main()
+    sys.exit(0 if success else 1)

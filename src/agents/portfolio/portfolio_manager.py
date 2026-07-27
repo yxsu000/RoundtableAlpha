@@ -1,0 +1,255 @@
+# src/agents/portfolio/portfolio_manager.py
+"""
+投资组合经理
+
+职责：
+1. 最终投资决策
+2. 资产配置建议
+3. 组合风险管理
+4. 利用历史经验优化决策
+"""
+
+from typing import Dict, Any, Optional
+from src.agents.base import BaseAgent, AgentResult
+from src.utils.logger import get_logger
+
+logger = get_logger(__name__)
+
+
+class PortfolioManager(BaseAgent):
+    """
+    投资组合经理
+
+    任务：综合风险评估结果，做出最终投资决策
+    """
+
+    SYSTEM_PROMPT = """你是投资组合经理，负责综合风险评估并做出最终投资决策。
+
+**决策原则**：
+1. **综合评估**：整合所有分析结果和风险评估
+2. **风险平衡**：在收益和风险之间取得平衡
+3. **组合视角**：考虑投资组合整体配置
+4. **明确执行**：给出可操作的执行方案
+
+**五档评级体系**：
+| 评级 | 含义 | 建议仓位 | 风险特征 |
+|------|------|----------|----------|
+| 强烈买入 | 高确定性机会 | 80-100% | 风险可控，收益预期高 |
+| 买入 | 看好后市 | 50-80% | 风险适中，收益可期 |
+| 持有 | 观望等待 | 30-50% | 不确定性较高 |
+| 减持 | 风险大于机会 | 10-30% | 下行风险较大 |
+| 卖出 | 看空后市 | 0-10% | 明显下行趋势 |
+
+**输出要求**：
+1. 明确的评级（五档之一）
+2. 具体的仓位建议
+3. 入场/出场策略
+4. 止损止盈设置
+5. 主要风险提示
+
+请用中文输出你的分析和最终决策。"""
+
+    def __init__(self, llm_client, memory=None):
+        """
+        初始化投资组合经理
+
+        Args:
+            llm_client: LLM客户端
+            memory: 记忆系统（可选）
+        """
+        super().__init__(name="PortfolioManager", llm_client=llm_client, memory=memory)
+
+    @property
+    def system_prompt(self) -> str:
+        return self.SYSTEM_PROMPT
+
+    def execute(self, state: Dict[str, Any]) -> AgentResult:
+        """
+        执行最终投资决策
+
+        Args:
+            state: 包含所有分析结果和风险评估的状态
+
+        Returns:
+            AgentResult: 最终投资决策
+        """
+        # 获取股票信息
+        stock_code = state.get("stock_code", "未知")
+        stock_name = state.get("stock_name", "未知股票")
+
+        # 获取投资计划
+        investment_plan = state.get("investment_plan", "")
+
+        # 获取交易员决策
+        trade_decision = state.get("trade_decision", "")
+
+        # 获取风险评估
+        risk_state = state.get("risk_state", {})
+        risk_decision = ""
+        if risk_state:
+            risk_decision = risk_state.get("judge_decision", "")
+
+        # 获取分析师报告
+        reports = self._get_analyst_reports(state)
+
+        # 获取历史经验
+        past_lessons = ""
+        if self.memory:
+            experiences = self.memory.get_similar_experiences(
+                self._build_situation(reports, investment_plan),
+                n_matches=3
+            )
+            past_lessons = "\n\n".join([
+                f"历史经验{i+1}:\n{e.get('reflection', '')}"
+                for i, e in enumerate(experiences)
+                if e.get("reflection")
+            ])
+
+        # 构建prompt
+        prompt = self._build_prompt(
+            stock_code=stock_code,
+            stock_name=stock_name,
+            reports=reports,
+            investment_plan=investment_plan,
+            trade_decision=trade_decision,
+            risk_decision=risk_decision,
+            past_lessons=past_lessons
+        )
+
+        # 调用LLM
+        content = self.llm.chat_with_system(
+            system_prompt=self.SYSTEM_PROMPT,
+            user_message=prompt
+        )
+
+        # 解析决策
+        decision = self._parse_decision(content)
+
+        return AgentResult(
+            agent_name="PortfolioManager",
+            content=content,
+            confidence=decision.get("confidence", 0.7),
+            metadata={
+                "rating": decision.get("rating", "持有"),
+                "decision": decision.get("action", "hold"),
+                "stock_code": stock_code
+            }
+        )
+
+    def _build_prompt(
+        self,
+        stock_code: str,
+        stock_name: str,
+        reports: str,
+        investment_plan: str,
+        trade_decision: str,
+        risk_decision: str,
+        past_lessons: str
+    ) -> str:
+        """构建决策prompt"""
+        prompt_parts = [
+            f"## 股票信息\n股票代码: {stock_code}\n股票名称: {stock_name}",
+            "\n## 分析师报告摘要\n",
+            reports,
+        ]
+
+        if investment_plan:
+            prompt_parts.append("\n## 投资计划（研究员辩论结果）\n")
+            prompt_parts.append(investment_plan[:800])
+
+        if trade_decision:
+            prompt_parts.append("\n## 交易员建议\n")
+            prompt_parts.append(trade_decision[:600])
+
+        if risk_decision:
+            prompt_parts.append("\n## 风险评估结论\n")
+            prompt_parts.append(risk_decision[:600])
+
+        if past_lessons:
+            prompt_parts.append("\n## 历史经验教训\n")
+            prompt_parts.append(past_lessons)
+            prompt_parts.append("\n请吸取这些教训，避免重复错误。")
+
+        prompt_parts.append("""
+---
+
+请综合以上所有分析，做出你的最终投资决策：
+1. **评级**：五档评级（强烈买入/买入/持有/减持/卖出）
+2. **仓位建议**：建议仓位范围
+3. **执行策略**：入场条件、分批建仓计划
+4. **止损止盈**：具体价位设置
+5. **风险提示**：主要风险因素
+""")
+
+        return "\n".join(prompt_parts)
+
+    def _get_analyst_reports(self, state: Dict) -> str:
+        """提取分析师报告"""
+        parts = []
+
+        report_keys = [
+            ("technical_report", "技术分析"),
+            ("fundamental_report", "基本面分析"),
+            ("news_report", "新闻分析"),
+            ("sentiment_report", "资金面分析"),
+        ]
+
+        for key, title in report_keys:
+            report = state.get(key)
+            if report:
+                if isinstance(report, dict):
+                    content = report.get("content", str(report))
+                elif hasattr(report, "content"):
+                    content = report.content
+                else:
+                    content = str(report)
+                # 限制长度，避免prompt过长
+                parts.append(f"### {title}\n{content[:500]}...")
+
+        return "\n\n".join(parts) if parts else "暂无分析师报告"
+
+    def _build_situation(self, reports: str, investment_plan: str) -> str:
+        """构建情境描述（用于记忆检索）"""
+        combined = f"{reports}\n{investment_plan}"
+        return combined[:1500]
+
+    def _parse_decision(self, content: str) -> Dict[str, Any]:
+        """解析最终决策"""
+        # 检测评级
+        if "强烈买入" in content:
+            rating = "强烈买入"
+            action = "buy"
+            confidence = 0.85
+        elif "买入" in content:
+            rating = "买入"
+            action = "buy"
+            confidence = 0.75
+        elif "卖出" in content:
+            rating = "卖出"
+            action = "sell"
+            confidence = 0.75
+        elif "减持" in content:
+            rating = "减持"
+            action = "sell"
+            confidence = 0.65
+        else:
+            rating = "持有"
+            action = "hold"
+            confidence = 0.6
+
+        # 根据确定性调整
+        certainty_keywords = ["明确", "确定", "高确定性", "强烈建议"]
+        for kw in certainty_keywords:
+            if kw in content:
+                confidence += 0.03
+
+        uncertainty_keywords = ["可能", "风险", "不确定", "谨慎"]
+        for kw in uncertainty_keywords:
+            if kw in content:
+                confidence -= 0.02
+
+        return {
+            "rating": rating,
+            "action": action,
+            "confidence": max(0.4, min(0.95, confidence))
+        }

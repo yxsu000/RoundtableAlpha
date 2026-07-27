@@ -1,0 +1,18 @@
+{
+  "generated_at": "2026-07-27T12:41:40.377781",
+  "summary": {
+    "total_requests": 1,
+    "rule_match_count": 1,
+    "llm_fallback_count": 0,
+    "rule_match_rate": "100.0%",
+    "llm_fallback_rate": "0.0%",
+    "intent_distribution": {
+      "analyze": 1
+    },
+    "top_rule_patterns": {
+      "multi_agent_analyze": 1
+    },
+    "failed_samples_count": 0
+  },
+  "failed_samples": []
+}

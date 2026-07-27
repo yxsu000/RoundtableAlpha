@@ -1,0 +1,307 @@
+# 股票分析 Agent 更新日志
+
+---
+
+## [v2.1.0] - 2026-03-25 数据源优化与编码修复
+
+### 数据源架构优化
+
+**背景**：AKShare网络数据源不稳定，部分接口频繁失败
+
+**改进方案**：
+- **CSMAR本地数据**：日K、股票信息、PE/PB（稳定可靠，优先使用）
+- **AKShare网络数据**：资金流向、北向持股（动态更新，辅助使用）
+- **移除实时行情**：非股票分析核心需求，减少不必要依赖
+
+**新增模块**：
+- `UnifiedDataSource`：统一数据源管理器，自动选择最优数据源
+- `EnhancedAkShareCollector`：增强版AKShare采集器，支持重试、缓存、分时段策略
+- `AkShareStorage`：AKShare数据持久化层
+
+### 编码兼容性修复
+
+**问题**：Windows系统GBK编码无法显示emoji字符，导致`UnicodeEncodeError`
+
+**修复方案**：将所有emoji替换为ASCII字符
+| 原emoji | 替换后 |
+|---------|--------|
+| 📊 | [ANALYSIS] |
+| 📈 | [UP] |
+| 📉 | [DOWN] |
+| ⚠️ | [WARNING] |
+| 🤖 | [AGENT] |
+
+**涉及文件**：
+- `src/agent/tools/*.py`
+- `src/agent/utils/formatter.py`
+- `src/analysis/llm/stock_analyzer.py`
+- `src/orchestrator/*.py`
+- `scripts/demo_*.py`
+
+### 股票名称解析优化
+
+**问题**：股票名称被错误分割，如"华胜天成"被识别为"华胜"+"天成"
+
+**修复**：
+- 正则匹配范围从2-4字扩展到2-6字
+- 按长度降序优先匹配长名称
+- 从数据文件中智能搜索（支持5500+只股票）
+
+### 测试验证
+
+| 测试项 | 结果 |
+|--------|------|
+| 单元测试 | 19 passed |
+| 多智能体分析 | 通过（华胜天成，耗时9分钟） |
+| 编码兼容性 | Windows GBK环境下正常运行 |
+| 股票名称识别 | 支持任意A股名称 |
+
+---
+
+## [v2.0.0] - 2026-03-24 多智能体架构升级
+
+### 重大变更
+
+将项目从单一 Agent 架构升级为多智能体协作架构，实现辩论式决策和经验学习。
+
+### 新增功能
+
+#### 1. 智能体团队体系
+- **分析师团队** (`src/agents/analysts/`)
+  - TechnicalAnalyst: 技术分析
+  - FundamentalAnalyst: 基本面分析
+  - NewsAnalyst: 新闻分析
+  - SentimentAnalyst: 资金面分析
+  - AnalystTeam: 并行协调器
+
+- **研究员团队** (`src/agents/researchers/`)
+  - BullResearcher: 看涨论点构建
+  - BearResearcher: 看跌论点构建
+  - ResearchManager: 辩论评判
+  - DebateCoordinator: 辩论协调器
+
+- **风险团队** (`src/agents/risk/`)
+  - AggressiveAnalyst: 激进观点
+  - ConservativeAnalyst: 保守观点
+  - NeutralAnalyst: 中性观点
+  - RiskManager: 风险评估
+  - RiskDebateCoordinator: 风险辩论协调
+
+- **决策层**
+  - Trader: 交易计划制定 (`src/agents/trader/`)
+  - PortfolioManager: 最终决策 (`src/agents/portfolio/`)
+
+#### 2. 记忆与学习系统 (`src/memory/`)
+- ExperienceMemory: BM25 经验存储与检索
+- ReflectionSystem: 决策反思与学习
+
+#### 3. 工作流编排 (`src/orchestrator/`)
+- AnalysisWorkflow: 完整分析流程编排
+- StreamingWorkflow: 流式输出支持
+- WorkflowConfig: 配置管理
+
+#### 4. 基础设施
+- 错误处理 (`src/utils/error_handler.py`): 重试、降级、断路器
+- 缓存系统 (`src/utils/cache.py`): 内存缓存、文件缓存、分析缓存
+- 流式输出 (`src/orchestrator/streaming.py`): 实时进度反馈
+
+#### 5. 五档评级体系
+| 评级 | 含义 | 建议仓位 |
+|------|------|----------|
+| 强烈买入 | 高确定性机会 | 80-100% |
+| 买入 | 看好后市 | 50-80% |
+| 持有 | 观望等待 | 30-50% |
+| 减持 | 风险大于机会 | 10-30% |
+| 卖出 | 看空后市 | 0-10% |
+
+### 测试覆盖
+- 新增测试用例: 81个
+- 总测试用例: 166个
+- 测试通过率: 100%
+
+### 使用示例
+
+```python
+from src.llm import create_llm_client
+from src.orchestrator import AnalysisWorkflow, WorkflowConfig
+
+llm = create_llm_client()
+config = WorkflowConfig(max_debate_rounds=2, enable_memory=True)
+workflow = AnalysisWorkflow(llm, config)
+
+result = workflow.run("000001", "平安银行")
+print(result["final_rating"])    # 评级
+print(result["final_decision"])  # 详细决策
+```
+
+### 已知问题
+1. 新旧代码并存 (`src/agent/` vs `src/agents/`)
+2. 缺少端到端真实数据测试
+3. 记忆学习循环未深度激活
+
+### 升级指南
+详见 `docs/UPGRADE_PROGRESS.md`
+
+---
+
+## [2026-03-21] 股票名称解析修复
+
+### 问题描述
+用户输入股票名称（如"分析华胜天成"、"分析宁波建工"）时无法生成报告，但使用股票代码（如"分析 600410"）可以正常工作。
+
+### 根本原因
+1. 规则匹配提取股票名称时，只查找硬编码的 `COMMON_STOCKS` 映射表
+2. "华胜天成"和"宁波建工"不在硬编码映射中
+3. 虽然 LLM 能正确识别股票代码，但验证逻辑导致 LLM 返回的代码被忽略
+
+### 修复内容
+
+**文件**: `src/agent/agent.py`
+
+1. **增强 `_extract_stock_code` 方法**:
+   - 添加从数据适配器搜索股票名称的逻辑
+   - 提取 2-4 个中文字符作为潜在股票名称进行搜索
+
+2. **改进 `_parse_intent` 方法**:
+   - 添加 LLM 验证机制
+   - 当规则匹配提取到代码但 LLM 返回不同代码时，优先使用 LLM 的结果
+   - 记录 LLM 纠正股票代码的日志
+
+**文件**: `interact_simple.py`
+
+- 修复数据文件路径：`./data/integrated/` → `./data/merged/`
+
+### 验证结果
+
+| 检查项 | 状态 |
+|--------|------|
+| "分析华胜天成" 正常工作 | ✅ |
+| "分析宁波建工" 正常工作 | ✅ |
+| LLM 纠正错误代码 | ✅ (301571 → 600410) |
+| 股票代码输入仍正常 | ✅ |
+
+---
+
+## [2026-03-21] System Prompt 改进
+
+### 背景
+基于用户对招商银行（600036）分析报告的验证反馈，发现以下问题：
+1. 技术指标数值与第三方平台存在差异
+2. 概率评估缺乏量化依据说明
+3. 数据来源和计算周期未明确声明
+4. 用户可能误将报告数值当作实时交易数据
+
+### 修改内容
+
+**文件**: `src/analysis/llm/stock_analyzer.py`
+
+1. **SYSTEM_PROMPT 增加重要声明**:
+   - 技术指标数值可能因计算周期不同而存在差异
+   - 概率评估基于历史数据统计，仅供参考
+   - 以实时交易软件数据为准
+
+2. **ANALYSIS_TEMPLATE 增加数据说明**:
+   - 数据来源：CSMAR 数据库
+   - 最新数据日期
+   - 技术指标计算周期
+
+### 影响范围
+- 所有 LLM 生成的分析报告更加专业严谨
+- 用户预期更清晰
+- 免责声明更完善
+
+---
+
+## [2026-03-21] 交互入口统一
+
+### 背景
+项目存在两个功能重复的交互式入口文件（`main.py` 和 `interact.py`）
+
+### 修改内容
+1. **更新 `interact.py`**:
+   - 更新数据路径
+   - 新增 `help` 命令支持
+   - 新增 `stats` 命令支持
+
+2. **删除 `main.py`**:
+   - 功能与 `interact.py` 重复，予以删除
+
+### 修改后用法
+```bash
+python interact.py
+```
+
+支持的命令：
+- `help` - 显示帮助信息
+- `stats` - 显示数据统计
+- `q` / `quit` - 退出系统
+
+---
+
+## [2026-03-20] 数据管理重构
+
+### 背景
+原有数据管理方式过于随意，需要建立规范化的数据更新流程
+
+### 新数据目录结构
+```
+data/
+├── raw/                    # CSMAR 原始数据（手动放入）
+├── processed/              # 按年度处理的数据
+│   ├── stock_daily_2024.parquet
+│   ├── stock_daily_2025.parquet
+│   ├── stock_daily_2026.parquet
+│   └── ...
+└── merged/                 # 合并数据（供分析使用）
+    ├── stock_daily_integrated.parquet
+    └── stock_recent.parquet
+```
+
+### 数据规格
+| 项目 | 数值 |
+|------|------|
+| 总记录数 | ~3,130,904 条 |
+| 股票数量 | ~5,575 只 |
+| 日期范围 | 2024-01-01 至最新交易日 |
+
+---
+
+## [2026-03-20] Bug 修复：新股分析失败
+
+### 问题描述
+用户尝试分析新股「新恒泰 (920028)」时报错：
+```
+'str' object has no attribute 'get'
+```
+
+### 根本原因
+1. 新股数据不足（只有 1 天交易数据）
+2. 量价分析返回简化结果
+3. 代码访问错误导致 AttributeError
+
+### 修复内容
+**文件**: `src/analysis/stock.py`
+
+修复 `_analyze_volume_price` 方法，正确处理简化结果。
+
+### 验证结果
+| 检查项 | 状态 |
+|--------|------|
+| 新股分析不再报错 | ✅ |
+| 数据不足时返回合理评分 | ✅ (50 分中性评分) |
+| 错误处理更健壮 | ✅ |
+
+---
+
+## 历史版本
+
+### [初始版本] - 2026-03-xx
+
+- 完成核心分析模块
+- 完成 Agent 模块
+- 完成数据模块
+- 完成 LLM 集成
+
+---
+
+*最后更新：2026-03-25*

@@ -16,4 +16,231 @@ __all__ = [
     "ClaudeClient",
     "QwenClient",
     "PromptManager",
+    "create_llm_client",
 ]
+
+
+def create_llm_client(
+    provider: str = None,
+    api_key: str = None,
+    model: str = None,
+    base_url: str = None,
+    **kwargs
+) -> BaseLLMClient:
+    """
+    创建LLM客户端工厂函数
+
+    Args:
+        provider: 提供商名称
+            - "custom": 自定义服务（推荐，使用您自己的API）
+            - "openai": OpenAI GPT系列
+            - "deepseek": DeepSeek
+            - "qwen": 通义千问
+            - "kimi": Kimi（月之暗面）
+            - "claude": Claude
+            - "minimax": Minimax
+            - None: 自动从环境变量读取（推荐）
+        api_key: API密钥
+        model: 模型名称
+        base_url: API地址
+        **kwargs: 其他参数
+
+    Returns:
+        LLM客户端实例
+
+    环境变量配置（推荐）:
+        LLM_API_KEY: API密钥
+        LLM_BASE_URL: API地址
+        LLM_MODEL: 默认模型
+        LLM_PROVIDER: 提供商类型（可选）
+
+    Examples:
+        # 方式1：使用环境变量（推荐）
+        # 设置环境变量: LLM_API_KEY, LLM_BASE_URL, LLM_MODEL
+        client = create_llm_client()
+
+        # 方式2：自定义服务（CodingPlan等）
+        client = create_llm_client(
+            provider="custom",
+            api_key="your-api-key",
+            base_url="https://your-api-url/v1",
+            model="your-model-name"
+        )
+
+        # 方式3：使用预设提供商
+        client = create_llm_client("deepseek", api_key="sk-xxx")
+    """
+    import os
+
+    # ============================================================
+    # 方式1：从通用环境变量读取（最灵活，推荐CodingPlan用户使用）
+    # ============================================================
+    env_api_key = os.getenv("LLM_API_KEY")
+    env_base_url = os.getenv("LLM_BASE_URL")
+    env_model = os.getenv("LLM_MODEL")
+    env_provider = os.getenv("LLM_PROVIDER", "custom")
+
+    # 如果设置了通用环境变量，优先使用
+    if env_api_key and env_base_url:
+        api_key = api_key or env_api_key
+        base_url = base_url or env_base_url
+        model = model or env_model or "gpt-4"
+        provider = provider or env_provider
+
+        print(f"[LLM] 使用自定义服务: {base_url}, 模型: {model}")
+        return OpenAIClient(
+            api_key=api_key,
+            model=model,
+            base_url=base_url,
+            **kwargs
+        )
+
+    # ============================================================
+    # 方式2：显式传入custom provider
+    # ============================================================
+    if provider == "custom":
+        if not api_key or not base_url:
+            raise ValueError(
+                "使用custom provider需要提供api_key和base_url，"
+                "或设置环境变量 LLM_API_KEY 和 LLM_BASE_URL"
+            )
+        model = model or os.getenv("LLM_MODEL", "gpt-4")
+        return OpenAIClient(
+            api_key=api_key,
+            model=model,
+            base_url=base_url,
+            **kwargs
+        )
+
+    # ============================================================
+    # 方式3：预设提供商配置
+    # ============================================================
+    if provider is None:
+        # 自动检测可用的API Key
+        for p, env_key in [
+            ("deepseek", "DEEPSEEK_API_KEY"),
+            ("qwen", "QWEN_API_KEY"),
+            ("kimi", "KIMI_API_KEY"),
+            ("openai", "OPENAI_API_KEY"),
+        ]:
+            if os.getenv(env_key):
+                provider = p
+                break
+
+        if provider is None:
+            raise ValueError(
+                "未找到可用的LLM配置。请选择以下方式之一：\n"
+                "1. 设置环境变量: LLM_API_KEY, LLM_BASE_URL, LLM_MODEL\n"
+                "2. 传入参数: create_llm_client(provider='custom', api_key='xxx', base_url='xxx')\n"
+                "3. 使用预设提供商: create_llm_client('deepseek', api_key='xxx')"
+            )
+
+    # 预设提供商配置
+    configs = {
+        "openai": {
+            "base_url": None,
+            "default_model": "gpt-4",
+            "env_key": "OPENAI_API_KEY"
+        },
+        "deepseek": {
+            "base_url": "https://api.deepseek.com",
+            "default_model": "deepseek-chat",
+            "env_key": "DEEPSEEK_API_KEY"
+        },
+        "qwen": {
+            "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            "default_model": "qwen-plus",
+            "env_key": "QWEN_API_KEY"
+        },
+        "kimi": {
+            "base_url": "https://api.moonshot.cn/v1",
+            "default_model": "moonshot-v1-8k",
+            "env_key": "KIMI_API_KEY"
+        },
+        "minimax": {
+            "base_url": "https://api.minimax.chat/v1",
+            "default_model": "abab6.5-chat",
+            "env_key": "MINIMAX_API_KEY"
+        },
+        "claude": {
+            "base_url": None,
+            "default_model": "claude-3-sonnet-20240229",
+            "env_key": "ANTHROPIC_API_KEY"
+        },
+    }
+
+    if provider not in configs:
+        raise ValueError(
+            f"不支持的LLM提供商: {provider}。\n"
+            f"支持的提供商: {list(configs.keys())} 或使用 'custom' 自定义"
+        )
+
+    config = configs[provider]
+
+    # 获取API Key
+    if api_key is None:
+        api_key = os.getenv(config["env_key"], "")
+
+    if not api_key:
+        raise ValueError(f"请提供API Key，或设置环境变量 {config['env_key']}")
+
+    # 获取模型
+    if model is None:
+        model = config["default_model"]
+
+    # 获取base_url
+    if base_url is None:
+        base_url = config["base_url"]
+
+    # 创建客户端
+    if provider == "claude":
+        return ClaudeClient(api_key=api_key, model=model, **kwargs)
+    elif provider == "qwen":
+        return QwenClient(api_key=api_key, model=model, **kwargs)
+    else:
+        # OpenAI兼容的客户端
+        return OpenAIClient(
+            api_key=api_key,
+            model=model,
+            base_url=base_url,
+            **kwargs
+        )
+
+
+def list_available_models() -> dict:
+    """
+    列出可用的模型配置
+
+    Returns:
+        模型配置字典
+    """
+    import os
+
+    available = {}
+
+    # 检查通用配置
+    if os.getenv("LLM_API_KEY") and os.getenv("LLM_BASE_URL"):
+        available["custom"] = {
+            "base_url": os.getenv("LLM_BASE_URL"),
+            "model": os.getenv("LLM_MODEL", "未指定"),
+            "status": "已配置"
+        }
+
+    # 检查预设提供商
+    providers = {
+        "deepseek": "DEEPSEEK_API_KEY",
+        "qwen": "QWEN_API_KEY",
+        "kimi": "KIMI_API_KEY",
+        "openai": "OPENAI_API_KEY",
+        "minimax": "MINIMAX_API_KEY",
+        "claude": "ANTHROPIC_API_KEY",
+    }
+
+    for name, env_key in providers.items():
+        if os.getenv(env_key):
+            available[name] = {
+                "api_key": os.getenv(env_key)[:10] + "...",
+                "status": "已配置"
+            }
+
+    return available

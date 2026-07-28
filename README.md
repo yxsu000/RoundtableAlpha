@@ -72,7 +72,18 @@ TAVILY_API_KEY=your-tavily-key
 
 #### 3.2 数据配置
 
-数据文件放置于 `data/merged/stock_daily_integrated.parquet`
+初始化数据仓库：
+
+```bash
+# 全量初始化（首次使用）
+python scripts/bootstrap.py
+
+# 或手动拉取估值数据
+python scripts/pull_valuation.py
+
+# 每日增量更新
+python scripts/daily_update.py --workers 8
+```
 
 ### 4. 运行
 
@@ -161,55 +172,55 @@ stock_analysis/
 ├── .env                        # 环境配置（需创建）
 ├── config/
 │   └── config.yaml             # 系统配置
-├── data/
+├── data/                       # 数据目录（gitignore）
 │   ├── raw/                    # CSMAR 原始数据
 │   ├── processed/              # 处理后数据
-│   └── merged/                 # 合并数据（供分析使用）
-│       └── stock_daily_integrated.parquet
+│   ├── merged/                 # 合并数据
+│   └── stock.duckdb            # DuckDB 本地仓库
 ├── src/
-│   ├── agent/                  # Agent 核心模块
-│   │   ├── agent.py            # 意图识别、工具调度
+│   ├── conversation/           # 对话层（意图识别 + 工具分发）
+│   │   ├── agent.py            # LLM-first 意图解析
 │   │   ├── context.py          # 上下文管理
 │   │   ├── tools/              # 工具集
-│   │   │   ├── analyze_tool.py       # 标准分析工具
-│   │   │   ├── multi_agent_analyze_tool.py  # 多智能体分析工具
-│   │   │   ├── screen_tool.py        # 选股工具
-│   │   │   ├── compare_tool.py       # 对比工具
-│   │   │   ├── info_tool.py          # 信息工具
-│   │   │   ├── market_tool.py        # 市场工具
-│   │   │   └── search_tool.py        # 联网搜索工具
+│   │   │   ├── analyze_tool.py       # 标准分析
+│   │   │   ├── multi_agent_analyze_tool.py  # 多智能体深度分析
+│   │   │   ├── screen_tool.py        # 选股筛选
+│   │   │   ├── compare_tool.py       # 股票对比
+│   │   │   ├── market_tool.py        # 市场概览
+│   │   │   ├── search_tool.py        # 联网搜索（Tavily）
+│   │   │   └── portfolio_tool.py     # 组合分析
 │   │   └── utils/
-│   │       └── stock_resolver.py     # 股票名称解析
+│   │       └── stock_resolver.py     # 三级股票名称解析
 │   ├── agents/                 # 多智能体模块
-│   │   ├── analysts/           # 分析师团队
-│   │   │   ├── technical.py    # 技术分析师
-│   │   │   ├── fundamental.py  # 基本面分析师
-│   │   │   ├── news.py         # 新闻分析师
-│   │   │   └── sentiment.py    # 资金面分析师
-│   │   ├── researchers/        # 研究员团队
-│   │   │   ├── bull.py         # 看涨研究员
-│   │   │   └── bear.py         # 看跌研究员
+│   │   ├── analysts/           # 分析师团队（4个并行）
+│   │   ├── researchers/        # 多空辩论
 │   │   ├── trader/             # 交易员
-│   │   ├── risk/               # 风险团队
-│   │   └── portfolio/          # 投资组合经理
-│   ├── analysis/               # 分析模块
-│   │   ├── stock.py            # 技术分析核心
-│   │   ├── patterns.py         # K线形态识别
-│   │   ├── volume_price.py     # 量价分析
-│   │   ├── strategies/         # 选股策略
-│   │   └── llm/                # LLM增强分析
-│   ├── data/                   # 数据模块
-│   │   ├── adapter/            # 数据适配器
-│   │   └── collectors/         # 数据采集器
-│   ├── memory/                 # 记忆系统
-│   │   ├── experience.py       # 经验记忆
-│   │   └── reflection.py       # 反思学习
+│   │   ├── risk/               # 风险团队（三方辩论）
+│   │   ├── portfolio/          # 投资组合经理
+│   │   └── utils/              # 共享工具库
 │   ├── orchestrator/           # 工作流编排
-│   │   ├── workflow.py         # 分析工作流
+│   │   ├── workflow.py         # 5阶段分析流程
 │   │   ├── states.py           # 状态定义
 │   │   └── streaming.py        # 流式输出
-│   └── llm/                    # LLM客户端
+│   ├── analysis/               # 量化分析引擎
+│   │   ├── stock.py            # 技术分析核心
+│   │   ├── indicators.py       # 技术指标计算
+│   │   ├── patterns.py         # K线形态识别
+│   │   ├── volume_price.py     # 量价分析
+│   │   ├── position.py         # 持仓风险分析
+│   │   └── strategies/         # 选股策略（价值/趋势/成长）
+│   ├── data/                   # 数据层
+│   │   ├── unified_data_source.py  # 统一数据源（三级降级）
+│   │   ├── warehouse/          # DuckDB 仓库管理
+│   │   ├── adapter/            # 数据适配器
+│   │   ├── collectors/         # 采集器（AKShare/Tencent/BaoStock）
+│   │   └── pipelines/          # ETL管道（bootstrap/每日更新）
+│   ├── llm/                    # LLM客户端（OpenAI/Claude/Qwen）
+│   ├── memory/                 # 经验记忆 + 反思学习
+│   └── utils/                  # 通用工具（日志/缓存/错误处理）
 └── scripts/                    # 工具脚本
+    ├── daily_update.py         # 每日增量更新
+    └── pull_valuation.py       # PE/PB估值批量拉取
 ```
 
 ---
@@ -220,14 +231,25 @@ stock_analysis/
 
 | 数据源 | 类型 | 内容 | 特点 |
 |--------|------|------|------|
-| **CSMAR** | 本地数据 | 日K、股票信息、PE/PB | 稳定可靠，适合历史分析 |
-| **AKShare** | 网络数据 | 资金流向、北向持股 | 动态更新，适合实时分析 |
+| **DuckDB** | 本地仓库 | 日K、股票信息、PE/PB估值 | 离线高速查询，优先使用 |
+| **AKShare** | 网络数据 | 资金流向、北向持股、实时估值 | 动态更新，DuckDB无数据时降级 |
+| **CSMAR** | 遗留数据 | 历史日K（parquet） | 兜底数据源 |
+| **Tencent** | 网络数据 | K线、估值批量拉取 | 每日更新管道使用 |
+
+### 数据架构
+
+```
+数据请求 → UnifiedDataSource（统一调度）
+              ├─ DuckDB 本地仓库（优先）
+              ├─ AKShare 网络（降级）
+              └─ CSMAR parquet（兜底）
+```
 
 ### 数据覆盖
 
 - **股票数量**：5500+ 只A股
 - **日期范围**：2024-01-01 至最新交易日
-- **更新频率**：每周增量更新
+- **更新方式**：每日增量更新管道（`scripts/daily_update.py`）
 
 ### 数据字段
 
@@ -407,14 +429,30 @@ workflow:
 
 ## 更新日志
 
-### v2.0.0 (2026-03-25)
+### v2.2.0 (2026-07-28)
 
 **新增功能**
-- 多智能体协作深度分析系统
-- 4个专业分析师并行分析
-- 多空辩论决策机制
-- 风险评估团队辩论
-- 经验记忆系统
+- DuckDB本地数据仓库（日K、股票信息、估值数据，离线高速查询）
+- PE/PB估值数据端到端集成（`fact_stock_valuation`表，Tencent主源 + AKShare备源）
+- 联网搜索工具（Tavily API，支持新闻/公告/行业动态检索）
+- 多策略选股系统（价值/趋势/成长/综合策略，支持板块筛选）
+- 每日增量更新管道（`daily_update_pipeline`，支持 `--workers` 并发控制）
+- 组合分析工具（`portfolio_tool`）
+
+**优化改进**
+- LLM-first 意图解析重构（规则快速路径 + LLM单次调用兜底，修复非标股票名崩溃）
+- StockResolver 三级解析（硬编码映射 → 数据源搜索 → LLM智能解析）
+- 决策解析增强（正则提取结构化声明，7级评级映射，取末尾结论）
+- 新闻分析多源增强（AKShare + Tavily 多源聚合，结构化情绪评分）
+- 风险量化增强（三方辩论增加量化指标支撑）
+- 持仓风险指标（最大回撤、波动率、夏普比率）
+- 数据源三级降级（DuckDB → AKShare → CSMAR，自动切换）
+
+**架构变更**
+- 数据层重构：`UnifiedDataSource` 统一管理，`fact_stock_valuation` 估值表
+- 对话层重构：`src/conversation/` 替代旧 `src/agent/`（意图识别 + 工具分发）
+
+### v2.1.0 (2026-03-25)
 
 **优化改进**
 - 数据源架构优化（CSMAR + AKShare分层设计）
@@ -428,8 +466,17 @@ workflow:
 - 修复股票名称提取逻辑
 - 修复数据适配器路径问题
 
+### v2.0.0 (2026-03-24)
+
+**新增功能**
+- 多智能体协作深度分析系统
+- 4个专业分析师并行分析
+- 多空辩论决策机制
+- 风险评估团队辩论
+- 经验记忆系统
+
 详见 [CHANGELOG.md](CHANGELOG.md)
 
 ---
 
-**最后更新**: 2026-03-25
+**最后更新**: 2026-07-28

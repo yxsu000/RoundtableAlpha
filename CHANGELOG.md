@@ -2,6 +2,78 @@
 
 ---
 
+## [v2.2.0] - 2026-07-28 数据仓库与智能解析升级
+
+### DuckDB 数据仓库
+
+**背景**：原系统依赖 CSMAR parquet 文件和 AKShare 网络请求，查询慢且不稳定
+
+**改进方案**：
+- 引入 DuckDB 本地列式数据仓库，支持离线高速查询
+- 数据源三级降级：DuckDB → AKShare → CSMAR（自动切换）
+- 每日增量更新管道（`daily_update_pipeline`），支持 `--workers` 并发参数
+
+**新增模块**：
+- `src/data/warehouse/`：DuckDB 连接管理、表Schema定义、Upsert逻辑
+- `src/data/pipelines/`：Bootstrap全量加载 + 每日增量更新
+- `src/data/collectors/tencent_kline.py`：腾讯K线数据采集器
+
+### PE/PB 估值数据集成
+
+**背景**：DuckDB适配器原返回 `NULL AS pe, NULL AS pb`，基本面分析/选股/LLM分析均受影响
+
+**修复**：
+- 新增 `fact_stock_valuation` 表（trade_date, code, pe, pb, 市值, 换手率）
+- Tencent API 批量拉取（主源）+ AKShare 实时快照（备源）
+- `get_stock_info()` 和 `get_market_daily()` 均查询真实估值数据
+- 每日更新管道自动刷新估值数据
+
+### LLM-First 意图解析重构
+
+**背景**：股票名称不在硬编码映射中时（如"华胜天成"），系统抛出 ValueError 崩溃
+
+**修复**：
+- 意图解析改为 LLM-first 架构：规则快速路径仅处理确定性case，其余由单次LLM调用完成意图+参数+代码解析
+- StockResolver 三级解析：硬编码映射 → 数据源搜索 → LLM智能解析
+- 新增 `_validate_and_fix_code()` 验证门：确保code为6位数字，否则友好报错
+
+**涉及文件**：
+- `src/conversation/agent.py`（+275行重构）
+- `src/conversation/utils/stock_resolver.py`（+57行）
+
+### 决策解析增强
+
+**背景**：原 `_parse_decision()` 使用简单子串匹配，首个匹配即返回，易误判
+
+**修复**：
+- 正则提取结构化声明（如"评级：卖出"、"投资建议：买入"）
+- 取末尾匹配（结论通常在文末）
+- 7级评级映射（强烈买入 → 强烈卖出）
+- 兜底：仅在最后500字符内做子串匹配
+
+**涉及文件**：
+- `src/agents/portfolio/portfolio_manager.py`
+- `src/agents/researchers/research_manager.py`
+- `src/agents/risk/risk_manager.py`
+
+### 新闻分析多源增强
+
+**改进**：
+- 新闻分析师重写（487行），支持 AKShare + Tavily 多源聚合
+- 新增 `analyst_tools.py` 共享工具库（+386行）
+- 结构化情绪评分，按来源加权
+
+### 其他改进
+
+- 风险量化增强：三方辩论增加量化指标支撑
+- 持仓风险指标：最大回撤、波动率、夏普比率（`position.py` +105行）
+- 组合分析工具：新增 `portfolio_tool.py`
+- 工作流增强：`workflow.py` +104行
+- 联网搜索：Tavily API 集成，支持新闻/公告检索
+- 多策略选股：价值/趋势/成长/综合策略，支持板块筛选
+
+---
+
 ## [v2.1.0] - 2026-03-25 数据源优化与编码修复
 
 ### 数据源架构优化
@@ -304,4 +376,4 @@ data/
 
 ---
 
-*最后更新：2026-03-25*
+*最后更新：2026-07-28*

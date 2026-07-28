@@ -48,6 +48,12 @@ def parse_args():
         default="./data/warehouse/stock.duckdb",
         help="DuckDB 数据文件路径"
     )
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=8,
+        help="并发线程数（默认 8）"
+    )
     return parser.parse_args()
 
 
@@ -96,15 +102,19 @@ def main():
     elif args.config:
         stocks = load_stock_list(args.config)
     else:
-        stocks = load_stock_list()
+        stocks = None  # 默认更新 dim_stock 中全部股票
 
-    print(f"股票池: {len(stocks)} 只股票")
-    print(f"股票列表: {stocks[:10]}{'...' if len(stocks) > 10 else ''}")
+    if stocks:
+        print(f"股票池: {len(stocks)} 只股票")
+        print(f"股票列表: {stocks[:10]}{'...' if len(stocks) > 10 else ''}")
+    else:
+        print("股票池: 全部股票（从 dim_stock 读取）")
     print("="*60)
 
     result = DailyUpdatePipeline(db_path=args.db_path).run(
         trade_date=args.trade_date,
         codes=stocks,
+        workers=args.workers,
     )
 
     print("\n" + "="*60)

@@ -10,6 +10,8 @@ from typing import Dict, Any, Optional, List
 from datetime import datetime
 from pathlib import Path
 
+import pandas as pd
+
 from src.agents.base import AgentResult
 from src.agents.analysts.team import AnalystTeam
 from src.agents.researchers import BullResearcher, BearResearcher, ResearchManager, DebateCoordinator
@@ -189,6 +191,13 @@ class AnalysisWorkflow:
             trade_result = self.trader.execute(state)
             state["trade_decision"] = trade_result.content
 
+            # Step 3.5: 计算量化风险指标（供风险辩论使用）
+            risk_metrics = self._calculate_risk_metrics(state)
+            if risk_metrics:
+                state["quantitative_risk_metrics"] = risk_metrics
+                logger.info(f"量化风险指标: 波动率={risk_metrics.get('volatility', 0):.1%}, "
+                           f"最大回撤={risk_metrics.get('max_drawdown', 0):.1%}")
+
             # Step 4: 风险评估辩论
             logger.info("[4/5] 风险团队评估...")
             risk_result = self._run_risk_assessment(state)
@@ -296,6 +305,101 @@ class AnalysisWorkflow:
             "rating": result.get("rating", "持有"),
             "confidence": result.get("confidence", 0.5)
         }
+
+    def _calculate_risk_metrics(self, state: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """
+        计算目标股票的量化风险指标
+
+        从 DuckDB 获取历史日线数据，计算波动率、最大回撤、夏普比率等，
+        供风险辩论团队作为数据支撑。
+
+        Args:
+            state: 分析状态（需包含 stock_code）
+
+        Returns:
+            风险指标字典，数据不可用时返回 None
+        """
+        if not self.adapter:
+            return None
+
+        stock_code = state.get("stock_code")
+        if not stock_code:
+            return None
+
+        try:
+            from datetime import timedelta
+
+            end_date = self.adapter.get_latest_trading_date()
+            start_date = end_date - timedelta(days=380)  # 约一年交易日
+
+            # 获取股票历史数据
+            stock_df = self.adapter.get_stock_daily(stock_code, start_date, end_date)
+            if stock_df is None or stock_df.empty or len(stock_df) < 20:
+                logger.warning(f"股票 {stock_code} 历史数据不足，跳过量化风险计算")
+                return None
+
+            # 计算日收益率
+            closes = stock_df["close"]
+            daily_returns = closes.pct_change().dropna()
+
+            if len(daily_returns) < 10:
+                return None
+
+            # 核心指标
+            volatility = float(daily_returns.std() * (252 ** 0.5))
+
+            cummax = closes.cummax()
+            drawdown = (closes - cummax) / cummax
+            max_drawdown = float(drawdown.min())
+
+            total_return = float((closes.iloc[-1] - closes.iloc[0]) / closes.iloc[0])
+            n_days = len(daily_returns)
+            annualized_return = float((1 + total_return) ** (252 / n_days) - 1)
+
+            risk_free_rate = 0.03
+            sharpe_ratio = (
+                (annualized_return - risk_free_rate) / volatility
+                if volatility > 0 else 0
+            )
+
+            # 近期波动率（近20日）
+            recent_returns = daily_returns.tail(20)
+            recent_volatility = float(recent_returns.std() * (252 ** 0.5))
+
+            # ATR（如果数据中有 high/low）
+            atr = None
+            atr_pct = None
+            if "high" in stock_df.columns and "low" in stock_df.columns:
+                high = stock_df["high"]
+                low = stock_df["low"]
+                prev_close = closes.shift(1)
+                tr = pd.concat([
+                    high - low,
+                    (high - prev_close).abs(),
+                    (low - prev_close).abs()
+                ], axis=1).max(axis=1)
+                atr = float(tr.tail(14).mean())
+                atr_pct = atr / float(closes.iloc[-1]) if closes.iloc[-1] > 0 else None
+
+            metrics = {
+                "volatility": volatility,
+                "max_drawdown": max_drawdown,
+                "annualized_return": annualized_return,
+                "sharpe_ratio": sharpe_ratio,
+                "recent_volatility": recent_volatility,
+                "data_days": n_days,
+            }
+
+            if atr is not None:
+                metrics["atr"] = atr
+            if atr_pct is not None:
+                metrics["atr_pct"] = atr_pct
+
+            return metrics
+
+        except Exception as e:
+            logger.warning(f"量化风险指标计算失败: {e}")
+            return None
 
     def reflect(self, result: Dict[str, Any], actual_return: float) -> Dict[str, str]:
         """

@@ -188,13 +188,28 @@ class StockAnalysisAgent:
 - 最近筛选结果：{screen_result}
 
 请分析用户意图：
-1. 如果用户想分析股票，提取股票代码/名称
+1. 如果用户想分析股票，提取股票代码（必须是6位数字代码，如 600410、000001）
 2. 如果用户想选股，提取策略类型和条件
-3. 如果用户想对比，提取要对比的股票
+3. 如果用户想对比，提取要对比的股票代码
 4. 如果用户在追问，判断是基于哪只股票
 
+重要规则：
+- code 字段必须是6位数字代码（如 "600410"），绝对不能是股票名称
+- 如果用户只说了名称（如"华胜天成"），你需要转换为对应的6位代码
+- 如果无法确定代码，将 code 设为 null，不要填入名称
+- 深度分析/全面分析/专业分析 → tool 为 "multi_agent_analyze"
+- 普通分析/看看/诊断 → tool 为 "analyze_stock"
+- 持仓分析/组合风险 → tool 为 "analyze_portfolio"，提取 positions 数组
+
+示例：
+- "深度分析华胜天成" → {{"intent": "analyze", "tool": "multi_agent_analyze", "arguments": {{"code": "600410"}}, "reasoning": "华胜天成代码为600410"}}
+- "分析平安银行" → {{"intent": "analyze", "tool": "analyze_stock", "arguments": {{"code": "000001"}}, "reasoning": "平安银行代码为000001"}}
+- "找几只低估值的股票" → {{"intent": "screen", "tool": "screen_stocks", "arguments": {{"strategy": "value"}}, "reasoning": "用户想选股"}}
+- "分析我的持仓：000001 1000股 成本10.5，600519 100股 成本1800" → {{"intent": "portfolio", "tool": "analyze_portfolio", "arguments": {{"positions": [{{"code": "000001", "shares": 1000, "cost": 10.5}}, {{"code": "600519", "shares": 100, "cost": 1800}}]}}, "reasoning": "用户提供了持仓明细"}}
+- "看看我持仓的风险" → {{"intent": "portfolio", "tool": "analyze_portfolio", "arguments": {{"positions": []}}, "reasoning": "用户想分析持仓但未提供具体数据"}}
+
 输出 JSON 格式：
-{{"intent": "意图类型", "tool": "工具名或 null", "arguments": {{...}}, "reasoning": "判断理由"}}"""
+{{"intent": "意图类型", "tool": "工具名或null", "arguments": {{...}}, "reasoning": "判断理由"}}"""
 
     def __init__(
         self,
@@ -216,8 +231,8 @@ class StockAnalysisAgent:
         # 初始化上下文
         self.context = AgentContext()
 
-        # 股票名称解析器
-        self.resolver = StockResolver(adapter)
+        # 股票名称解析器（注入 LLM 用于智能解析）
+        self.resolver = StockResolver(adapter, llm_client=llm_client)
 
         # LLM 分析器
         self.analyzer = LLMStockAnalyzer(llm_client, adapter)
@@ -282,6 +297,10 @@ class StockAnalysisAgent:
         self.registry.register(StockInfoTool(self.adapter))
         self.registry.register(MarketOverviewTool(self.adapter))
 
+        # 持仓分析工具
+        from src.conversation.tools.portfolio_tool import PortfolioAnalyzeTool
+        self.registry.register(PortfolioAnalyzeTool(self.adapter))
+
     def chat(self, user_message: str) -> str:
         """
         处理用户消息
@@ -327,7 +346,11 @@ class StockAnalysisAgent:
 
     def _parse_intent(self, user_message: str) -> Dict[str, Any]:
         """
-        解析用户意图
+        解析用户意图（LLM-first 架构）
+
+        流程：
+        1. 快速路径：规则匹配能确定性解析的场景（6位代码、硬编码映射、无需代码的意图）
+        2. LLM 路径：所有其他情况，一次调用完成意图识别 + 参数提取 + 代码解析
 
         Args:
             user_message: 用户消息
@@ -335,107 +358,123 @@ class StockAnalysisAgent:
         Returns:
             意图解析结果
         """
-        # 优先使用规则匹配（更可靠）
+        # === 快速路径：规则匹配能确定性解析的场景 ===
         rule_result = self._rule_based_intent(user_message)
 
-        # 规则匹配失败，尝试使用 LLM 进行意图识别
-        if rule_result.get("intent") == "unknown":
-            tools_info = self._get_tools_info()
-            recent_stocks = self.context.get_recent_stocks(3)
-            current_stock = self.context.get_current_stock()
-            screen_result = self.context.get_last_screen_result()
+        if rule_result.get("intent") != "unknown":
+            code = rule_result.get("arguments", {}).get("code")
 
-            prompt = self.INTENT_PROMPT.format(
-                user_message=user_message,
-                tools_info=tools_info,
-                recent_stocks=recent_stocks,
-                current_stock=current_stock or "无",
-                screen_result=f"{len(screen_result)}只" if screen_result else "无"
+            # 快速路径条件：无需代码的意图，或代码已经是有效的6位数字
+            if code is None or (code.isdigit() and len(code) == 6):
+                self.stats.record_rule_match(
+                    rule_result.get("intent", "unknown"),
+                    rule_result.get("matched_pattern", "")
+                )
+                return rule_result
+
+            # 代码不是6位数字（可能是名称），交给 LLM 解析
+            logger.debug(f"规则匹配到意图但代码无效({code})，转 LLM 解析")
+
+        # === LLM 路径：一次调用完成意图识别 + 参数提取 + 代码解析 ===
+        llm_result = self._llm_parse_intent(user_message)
+
+        if llm_result:
+            # 验证并修正 LLM 返回的代码
+            llm_result = self._validate_and_fix_code(llm_result)
+            self.stats.record_llm_fallback(
+                llm_result.get("intent", "unknown"),
+                user_message
             )
+            return llm_result
 
-            try:
-                response = self.llm.chat_with_system(
-                    system_prompt="你是一个意图识别助手，请分析用户意图并输出 JSON 格式。",
-                    user_message=prompt
-                )
-
-                result = self._parse_json_response(response)
-
-                # 记录统计
-                self.stats.record_llm_fallback(
-                    result.get("intent", "unknown"),
-                    user_message
-                )
-                logger.debug(f"LLM 意图识别：{result}")
-
-                # 验证 LLM 返回的结果是否有效
-                if result.get("intent") and result.get("tool"):
-                    return result
-
-                # LLM 可能只返回了代码，没有返回 intent/tool，需要转换
-                if result.get("code"):
-                    logger.debug(f"LLM 提取到代码：{result['code']}")
-                    return {
-                        "intent": "analyze",
-                        "tool": "analyze_stock",
-                        "arguments": {
-                            "code": result["code"],
-                            "depth": result.get("depth", "standard")
-                        },
-                        "matched_pattern": "llm_extracted_code"
-                    }
-
-            except Exception as e:
-                logger.warning(f"LLM 意图识别失败：{e}")
-
-            # 返回规则匹配的结果（即使是 unknown）
-            return rule_result
-
-        # 规则匹配成功（有 code），但仍用 LLM 验证名称转代码是否正确
-        if rule_result.get("intent") == "analyze" and rule_result.get("arguments", {}).get("code"):
-            # 调用 LLM 验证/提取股票代码
-            tools_info = self._get_tools_info()
-            recent_stocks = self.context.get_recent_stocks(3)
-            current_stock = self.context.get_current_stock()
-            screen_result = self.context.get_last_screen_result()
-
-            prompt = self.INTENT_PROMPT.format(
-                user_message=user_message,
-                tools_info=tools_info,
-                recent_stocks=recent_stocks,
-                current_stock=current_stock or "无",
-                screen_result=f"{len(screen_result)}只" if screen_result else "无"
+        # LLM 也失败了，返回规则结果（即使是 unknown）
+        if rule_result.get("intent") != "unknown":
+            self.stats.record_rule_match(
+                rule_result.get("intent", "unknown"),
+                rule_result.get("matched_pattern", "")
             )
-
-            try:
-                response = self.llm.chat_with_system(
-                    system_prompt="你是一个意图识别助手，请分析用户意图并输出 JSON 格式。",
-                    user_message=prompt
-                )
-
-                result = self._parse_json_response(response)
-                llm_code = result.get("code")
-
-                if llm_code:
-                    rule_code = rule_result.get("arguments", {}).get("code")
-                    # 如果 LLM 返回的代码与规则匹配不同，优先使用 LLM（因为 LLM 更懂股票名称）
-                    if llm_code != rule_code:
-                        logger.info(f"LLM 纠正股票代码：{rule_code} -> {llm_code}")
-                        rule_result["arguments"]["code"] = llm_code
-                        rule_result["matched_pattern"] = "llm_corrected_code"
-                elif result.get("intent") and result.get("tool"):
-                    # LLM 返回了完整的意图，使用 LLM 的结果
-                    return result
-
-            except Exception as e:
-                logger.warning(f"LLM 验证失败：{e}")
-
-        # 记录统计
-        self.stats.record_rule_match(
-            rule_result.get("intent", "unknown"),
-            rule_result.get("matched_pattern", "")
-        )
         return rule_result
+
+    def _llm_parse_intent(self, user_message: str) -> Optional[Dict[str, Any]]:
+        """使用 LLM 进行意图识别和参数提取"""
+        tools_info = self._get_tools_info()
+        recent_stocks = self.context.get_recent_stocks(3)
+        current_stock = self.context.get_current_stock()
+        screen_result = self.context.get_last_screen_result()
+
+        prompt = self.INTENT_PROMPT.format(
+            user_message=user_message,
+            tools_info=tools_info,
+            recent_stocks=recent_stocks,
+            current_stock=current_stock or "无",
+            screen_result=f"{len(screen_result)}只" if screen_result else "无"
+        )
+
+        try:
+            response = self.llm.chat_with_system(
+                system_prompt="你是一个意图识别助手，请分析用户意图并输出 JSON 格式。只输出JSON，不要输出其他内容。",
+                user_message=prompt
+            )
+
+            result = self._parse_json_response(response)
+            logger.debug(f"LLM 意图识别结果：{result}")
+
+            # 验证 LLM 返回的结果是否有效
+            if result.get("intent") and result.get("tool"):
+                result["matched_pattern"] = "llm_intent"
+                return result
+
+            # LLM 可能只返回了代码
+            if result.get("code"):
+                return {
+                    "intent": "analyze",
+                    "tool": "analyze_stock",
+                    "arguments": {
+                        "code": result["code"],
+                        "depth": result.get("depth", "standard")
+                    },
+                    "matched_pattern": "llm_extracted_code"
+                }
+
+        except Exception as e:
+            logger.warning(f"LLM 意图识别失败：{e}")
+
+        return None
+
+    def _validate_and_fix_code(self, intent_result: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        验证意图结果中的股票代码，如果不是6位数字则尝试修正
+
+        Args:
+            intent_result: LLM 返回的意图结果
+
+        Returns:
+            修正后的意图结果
+        """
+        arguments = intent_result.get("arguments", {})
+        code = arguments.get("code")
+
+        if code is None:
+            return intent_result
+
+        code = str(code).strip()
+
+        # 已经是有效的6位数字代码
+        if code.isdigit() and len(code) == 6:
+            return intent_result
+
+        # 尝试通过 resolver 解析（包含 LLM 解析能力）
+        resolved = self.resolver.resolve(code)
+        if resolved:
+            logger.info(f"代码修正：{code} -> {resolved}")
+            intent_result["arguments"]["code"] = resolved
+            return intent_result
+
+        # 无法解析，将 code 设为 None 避免下游报错
+        logger.warning(f"无法解析股票代码: {code}，将跳过代码参数")
+        intent_result["arguments"]["code"] = None
+        intent_result["_code_error"] = code
+        return intent_result
 
     def _rule_based_intent(self, user_message: str) -> Dict[str, Any]:
         """基于规则的意图识别"""
@@ -649,6 +688,21 @@ class StockAnalysisAgent:
                     "matched_pattern": "compare_stocks"
                 }
 
+        # 持仓分析
+        portfolio_keywords = ["持仓分析", "持仓风险", "分析持仓", "组合风险", "仓位分析", "我的持仓"]
+        if any(kw in message for kw in portfolio_keywords):
+            # 如果消息中包含具体持仓数据（股票代码+数字），交给 LLM 提取
+            import re
+            has_position_data = bool(re.search(r'\d{6}.*\d+', user_message))
+            if not has_position_data:
+                return {
+                    "intent": "portfolio",
+                    "tool": "analyze_portfolio",
+                    "arguments": {},
+                    "matched_pattern": "portfolio_analyze"
+                }
+            # 有持仓数据时不返回，让 LLM 路径提取结构化 positions
+
         # 市场概览
         market_keywords = ["大盘", "市场", "行情", "整体"]
         if any(kw in message for kw in market_keywords):
@@ -692,6 +746,37 @@ class StockAnalysisAgent:
         """根据意图执行工具"""
         tool_name = intent.get("tool")
         arguments = intent.get("arguments", {})
+
+        # === 验证门控：确保 code 参数是有效的6位数字 ===
+        code = arguments.get("code")
+        if code is not None:
+            code = str(code).strip()
+            # 尝试最后一次解析
+            if not (code.isdigit() and len(code) == 6):
+                resolved = self.resolver.resolve(code)
+                if resolved:
+                    arguments["code"] = resolved
+                else:
+                    # 返回友好错误信息
+                    original = intent.get("_code_error", code)
+                    return ToolResult(
+                        success=False,
+                        message=f"无法识别股票「{original}」，请提供6位数字代码（如 600410）或更精确的股票名称"
+                    )
+
+        # code 为 None 且工具需要 code 参数时，给出提示
+        if code is None and tool_name in ("analyze_stock", "multi_agent_analyze", "get_stock_info"):
+            # 如果是解析失败导致的 None，提示原始名称
+            original = intent.get("_code_error")
+            if original:
+                return ToolResult(
+                    success=False,
+                    message=f"无法识别股票「{original}」，请提供6位数字代码（如 600410）或更精确的股票名称"
+                )
+            return ToolResult(
+                success=False,
+                message="请告诉我要分析哪只股票，例如：'分析华胜天成' 或 '分析 600410'"
+            )
 
         tool = self.registry.get(tool_name)
         if not tool:

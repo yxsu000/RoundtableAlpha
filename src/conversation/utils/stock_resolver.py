@@ -5,6 +5,7 @@
 将股票名称转换为股票代码
 """
 
+import re
 from typing import Dict, Optional, List, Any
 import pandas as pd
 
@@ -86,17 +87,32 @@ class StockResolver:
     """
     股票名称解析器
 
-    将股票名称或简称转换为标准6位代码
+    将股票名称或简称转换为标准6位代码。
+    解析优先级：硬编码映射 → 数据适配器搜索 → LLM 解析
     """
 
-    def __init__(self, adapter: Optional[Any] = None):
+    # LLM 解析股票的 prompt
+    RESOLVE_PROMPT = """请将以下股票名称或简称转换为A股6位数字代码。
+
+股票名称：{name}
+
+规则：
+- 只输出6位数字代码，不要输出任何其他内容
+- 如果是港股（如腾讯、阿里巴巴），输出5位港股代码
+- 如果无法确定对应代码，输出 null
+
+代码："""
+
+    def __init__(self, adapter: Optional[Any] = None, llm_client: Optional[Any] = None):
         """
         初始化解析器
 
         Args:
             adapter: 数据适配器（用于从数据中搜索）
+            llm_client: LLM 客户端（用于智能解析股票名称）
         """
         self.adapter = adapter
+        self.llm = llm_client
         self._name_map = COMMON_STOCKS.copy()
         self._cache: Dict[str, str] = {}
 
@@ -139,6 +155,13 @@ class StockResolver:
         # 4. 从数据适配器搜索
         if self.adapter:
             code = self._search_from_adapter(name_or_code)
+            if code:
+                self._cache[name_or_code] = code
+                return code
+
+        # 5. 使用 LLM 智能解析
+        if self.llm:
+            code = self._resolve_from_llm(name_or_code)
             if code:
                 self._cache[name_or_code] = code
                 return code
@@ -200,6 +223,36 @@ class StockResolver:
             logger.warning(f"搜索股票失败: {e}")
 
         return None
+
+    def _resolve_from_llm(self, name: str) -> Optional[str]:
+        """使用 LLM 智能解析股票名称"""
+        try:
+            prompt = self.RESOLVE_PROMPT.format(name=name)
+            response = self.llm.chat_with_system(
+                system_prompt="你是一个股票代码查询助手，只输出代码或null。",
+                user_message=prompt
+            )
+
+            # 清理响应，提取代码
+            response = response.strip().strip('"').strip("'").strip()
+
+            # 检查是否为 null
+            if response.lower() in ("null", "none", "无", ""):
+                return None
+
+            # 提取数字代码（支持5-6位）
+            code_match = re.search(r'(\d{5,6})', response)
+            if code_match:
+                code = code_match.group(1)
+                logger.info(f"LLM 解析股票: {name} -> {code}")
+                return code
+
+            logger.debug(f"LLM 无法解析股票: {name}, 响应: {response}")
+            return None
+
+        except Exception as e:
+            logger.warning(f"LLM 解析股票失败: {e}")
+            return None
 
     def get_name(self, code: str) -> Optional[str]:
         """

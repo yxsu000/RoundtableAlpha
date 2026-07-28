@@ -337,17 +337,73 @@ class StockAnalyzer:
 
     @safe_execute(default_return={"sentiment": "neutral", "summary": "暂无新闻数据"})
     def _analyze_news(self, news_data: Optional[List[Dict[str, Any]]]) -> Dict[str, Any]:
-        """新闻情绪分析"""
+        """
+        新闻情绪分析（轻量版）
+
+        基于关键词匹配对新闻标题进行情绪判断。
+        标准分析路径使用，不依赖LLM或外部搜索。
+        """
         if not news_data:
             return {"sentiment": "neutral", "summary": "暂无新闻数据"}
 
-        # TODO: 实现新闻情绪分析
-        # 可以使用LLM进行情感分析
+        # 情绪关键词（带权重）
+        positive_keywords = {
+            "利好": 2, "增长": 2, "突破": 2, "创新高": 3, "盈利": 2,
+            "扩张": 1, "合作": 1, "中标": 2, "业绩超预期": 3, "向好": 2,
+            "增持": 2, "回购": 2, "分红": 1, "订单": 1, "上调": 2,
+        }
+        negative_keywords = {
+            "利空": 2, "下降": 2, "亏损": 3, "下滑": 2, "风险": 1,
+            "减持": 2, "处罚": 3, "诉讼": 2, "质疑": 1, "暴跌": 3,
+            "违规": 3, "下调": 2, "退市": 3, "预警": 2, "商誉减值": 3,
+        }
+
+        positive_score = 0
+        negative_score = 0
+        positive_hits = []
+        negative_hits = []
+
+        for news in news_data:
+            title = str(news.get("title", ""))
+            content = str(news.get("content", ""))[:200]
+            text = title + content
+
+            for kw, weight in positive_keywords.items():
+                if kw in text:
+                    positive_score += weight
+                    if kw not in positive_hits:
+                        positive_hits.append(kw)
+
+            for kw, weight in negative_keywords.items():
+                if kw in text:
+                    negative_score += weight
+                    if kw not in negative_hits:
+                        negative_hits.append(kw)
+
+        # 判断情绪
+        total = positive_score + negative_score
+        if total == 0:
+            sentiment = "neutral"
+        elif positive_score > negative_score * 1.5:
+            sentiment = "positive"
+        elif negative_score > positive_score * 1.5:
+            sentiment = "negative"
+        else:
+            sentiment = "mixed"
+
+        # 构建摘要
+        parts = [f"共{len(news_data)}条新闻"]
+        if positive_hits:
+            parts.append(f"利好信号({','.join(positive_hits[:3])})")
+        if negative_hits:
+            parts.append(f"风险信号({','.join(negative_hits[:3])})")
 
         return {
-            "sentiment": "neutral",
-            "summary": f"共有{len(news_data)}条相关新闻",
+            "sentiment": sentiment,
+            "summary": "，".join(parts),
             "news_count": len(news_data),
+            "positive_score": positive_score,
+            "negative_score": negative_score,
         }
 
     @safe_execute(default_return={"patterns": [], "summary": "形态分析异常"})

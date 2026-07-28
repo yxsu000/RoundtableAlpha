@@ -185,18 +185,40 @@ class ResearchManager(BaseAgent):
 
     def _parse_decision(self, content: str) -> Dict[str, Any]:
         """解析决策"""
+        import re
         content_lower = content.lower()
 
-        # 检测决策类型
-        if "买入" in content or "buy" in content_lower:
-            action = "buy"
-            confidence = 0.75
-        elif "卖出" in content or "sell" in content_lower:
-            action = "sell"
-            confidence = 0.75
-        else:
-            action = "hold"
-            confidence = 0.6
+        action = None
+        confidence = 0.6
+
+        # 优先从结构化声明中提取（如 "投资建议：卖出 (Sell)"、"决策：买入"）
+        decision_pattern = r'(?:投资建议|决策|建议|评级)[：:\s]*\*{0,2}(强烈买入|买入|增持|持有|减持|卖出|强烈卖出|buy|sell|hold)'
+        matches = re.findall(decision_pattern, content, re.IGNORECASE)
+        if matches:
+            last = matches[-1].lower()
+            if last in ("buy", "买入", "强烈买入", "增持"):
+                action = "buy"
+                confidence = 0.75
+            elif last in ("sell", "卖出", "强烈卖出", "减持"):
+                action = "sell"
+                confidence = 0.75
+            else:
+                action = "hold"
+                confidence = 0.6
+
+        # 如果没有结构化声明，在文末500字符中做子串匹配
+        if not action:
+            tail = content[-500:]
+            tail_lower = tail.lower()
+            if "卖出" in tail or "sell" in tail_lower:
+                action = "sell"
+                confidence = 0.75
+            elif "买入" in tail or "buy" in tail_lower:
+                action = "buy"
+                confidence = 0.75
+            else:
+                action = "hold"
+                confidence = 0.6
 
         # 根据论据强度调整置信度
         strength_keywords = ["强烈", "明确", "确定", "肯定"]

@@ -769,6 +769,392 @@ def get_enhanced_fundamental_data(
     return result
 
 
+# ==================== 多源新闻情绪数据接口 ====================
+
+
+def get_akshare_news_data(code: str, stock_name: str = "") -> Dict[str, Any]:
+    """
+    从AKShare获取个股新闻并过滤
+
+    接口: stock_news_em（东方财富个股新闻）
+    过滤规则：
+    1. 去除内容为纯数字/乱码的条目
+    2. 按相关性分级（strong/medium/weak）
+    3. 最多保留7条
+
+    Args:
+        code: 股票代码
+        stock_name: 股票名称（用于相关性判断）
+
+    Returns:
+        过滤后的新闻数据
+    """
+    try:
+        import akshare as ak
+
+        code = _normalize_code(code)
+        df = ak.stock_news_em(symbol=code)
+
+        if df is None or df.empty:
+            return {"success": False, "message": "未获取到新闻数据", "news": []}
+
+        # 过滤和分级
+        valid_news = []
+        for _, row in df.iterrows():
+            title = str(row.get("新闻标题", ""))
+            content = str(row.get("新闻内容", ""))
+            source = str(row.get("文章来源", ""))
+            publish_time = str(row.get("发布时间", ""))
+            url = str(row.get("新闻链接", ""))
+
+            # 规则1: 内容过短或纯数字 → 丢弃
+            if len(content) < 20:
+                continue
+            digit_ratio = sum(c.isdigit() or c in ".-,% " for c in content) / max(len(content), 1)
+            if digit_ratio > 0.6:
+                continue
+
+            # 规则2: 相关性分级
+            if stock_name and stock_name in title:
+                relevance = "strong"
+            elif stock_name and stock_name in content:
+                relevance = "medium"
+            elif code in title or code in content:
+                relevance = "medium"
+            else:
+                relevance = "weak"
+
+            valid_news.append({
+                "title": title,
+                "content": content[:300],
+                "source": source,
+                "publish_time": publish_time,
+                "url": url,
+                "relevance": relevance,
+            })
+
+        # 按相关性排序
+        order = {"strong": 0, "medium": 1, "weak": 2}
+        valid_news.sort(key=lambda x: order.get(x["relevance"], 3))
+
+        # 最多保留7条
+        valid_news = valid_news[:7]
+
+        return {
+            "success": True,
+            "code": code,
+            "name": stock_name,
+            "news_count": len(valid_news),
+            "news": valid_news,
+        }
+
+    except Exception as e:
+        logger.error(f"AKShare新闻获取失败: {e}")
+        return {"success": False, "message": str(e), "news": []}
+
+
+def get_notice_summary(code: str, days: int = 30) -> Dict[str, Any]:
+    """
+    获取个股公告摘要
+
+    接口: stock_individual_notice_report（东方财富公告大全）
+    处理策略：
+    - 只取近N天
+    - 按类型重要性分级（high/medium/low）
+    - high全部保留，medium保留前5条，low只计数
+
+    Args:
+        code: 股票代码
+        days: 回看天数
+
+    Returns:
+        公告摘要数据
+    """
+    NOTICE_IMPORTANCE = {
+        "业绩预告": "high",
+        "业绩快报": "high",
+        "分配方案实施": "high",
+        "重大资产重组": "high",
+        "股权变动": "high",
+        "诉讼仲裁": "high",
+        "处罚": "high",
+        "月度经营情况": "medium",
+        "调研活动": "medium",
+        "合同公告": "medium",
+        "投资": "medium",
+    }
+
+    try:
+        import akshare as ak
+
+        code = _normalize_code(code)
+        df = ak.stock_individual_notice_report(security=code)
+
+        if df is None or df.empty:
+            return {"success": False, "message": "未获取到公告数据"}
+
+        # 筛选近N天
+        df["公告日期"] = pd.to_datetime(df["公告日期"], errors="coerce")
+        cutoff = datetime.now() - timedelta(days=days)
+        recent = df[df["公告日期"] >= cutoff].copy()
+
+        if recent.empty:
+            return {"success": True, "code": code, "total": 0,
+                    "high_priority": [], "medium_priority": [], "low_count": 0}
+
+        # 分级
+        recent["importance"] = recent["公告类型"].map(
+            lambda t: NOTICE_IMPORTANCE.get(str(t), "low")
+        )
+
+        high = recent[recent["importance"] == "high"]
+        medium = recent[recent["importance"] == "medium"]
+        low_count = len(recent[recent["importance"] == "low"])
+
+        # 格式化
+        high_list = []
+        for _, row in high.iterrows():
+            high_list.append({
+                "title": str(row.get("公告标题", "")),
+                "type": str(row.get("公告类型", "")),
+                "date": str(row.get("公告日期", ""))[:10],
+            })
+
+        medium_list = []
+        for _, row in medium.head(5).iterrows():
+            medium_list.append({
+                "title": str(row.get("公告标题", "")),
+                "type": str(row.get("公告类型", "")),
+                "date": str(row.get("公告日期", ""))[:10],
+            })
+
+        # 统计各类型数量（用于摘要）
+        type_counts = recent["公告类型"].value_counts().to_dict()
+
+        return {
+            "success": True,
+            "code": code,
+            "total": len(recent),
+            "high_priority": high_list,
+            "medium_priority": medium_list,
+            "low_count": low_count,
+            "type_counts": type_counts,
+        }
+
+    except Exception as e:
+        logger.error(f"获取公告数据失败: {e}")
+        return {"success": False, "message": str(e)}
+
+
+def get_report_summary(code: str, days: int = 90) -> Dict[str, Any]:
+    """
+    获取个股研报摘要
+
+    接口: stock_research_report_em（东方财富个股研报）
+    处理策略：
+    - 统计近N天研报数量和评级分布
+    - 提取一致预期EPS
+    - 保留最新3篇标题
+
+    Args:
+        code: 股票代码
+        days: 回看天数
+
+    Returns:
+        研报摘要数据
+    """
+    try:
+        import akshare as ak
+
+        code = _normalize_code(code)
+        df = ak.stock_research_report_em(symbol=code)
+
+        if df is None or df.empty:
+            return {"success": False, "message": "未获取到研报数据"}
+
+        # 筛选近N天
+        df["日期"] = pd.to_datetime(df["日期"], errors="coerce")
+        cutoff = datetime.now() - timedelta(days=days)
+        recent = df[df["日期"] >= cutoff].copy()
+
+        if recent.empty:
+            return {"success": True, "code": code, "count": 0,
+                    "rating_distribution": {}, "consensus_eps": None,
+                    "latest_reports": []}
+
+        # 评级分布
+        rating_dist = recent["东财评级"].value_counts().to_dict()
+
+        # 一致预期EPS（取第一列盈利预测的中位数）
+        eps_cols = [c for c in df.columns if "盈利预测-收益" in c]
+        consensus_eps = None
+        if eps_cols:
+            eps_values = pd.to_numeric(recent[eps_cols[0]], errors="coerce").dropna()
+            if not eps_values.empty:
+                consensus_eps = round(float(eps_values.median()), 2)
+
+        # 最新3篇
+        latest = recent.head(3)
+        latest_list = []
+        for _, row in latest.iterrows():
+            latest_list.append({
+                "title": str(row.get("报告名称", "")),
+                "institution": str(row.get("机构", "")),
+                "rating": str(row.get("东财评级", "")),
+                "date": str(row.get("日期", ""))[:10],
+            })
+
+        # 关注度趋势：近3月 vs 近6月
+        cutoff_6m = datetime.now() - timedelta(days=180)
+        count_6m = len(df[df["日期"] >= cutoff_6m])
+        attention_trend = "增加" if len(recent) > count_6m / 2 else "减少"
+
+        return {
+            "success": True,
+            "code": code,
+            "count": len(recent),
+            "rating_distribution": rating_dist,
+            "consensus_eps": consensus_eps,
+            "latest_reports": latest_list,
+            "attention_trend": attention_trend,
+        }
+
+    except Exception as e:
+        logger.error(f"获取研报数据失败: {e}")
+        return {"success": False, "message": str(e)}
+
+
+def get_weibo_sentiment(code: str, stock_name: str = "") -> Dict[str, Any]:
+    """
+    获取微博舆情情绪分
+
+    接口: stock_js_weibo_report（金十数据微博舆情）
+    注意：仅覆盖约50只热门股，其他股票无数据
+
+    Args:
+        code: 股票代码
+        stock_name: 股票名称（用于匹配）
+
+    Returns:
+        微博情绪数据
+    """
+    try:
+        import akshare as ak
+
+        df = ak.stock_js_weibo_report(time_period="CNHOUR12")
+
+        if df is None or df.empty:
+            return {"success": False, "message": "未获取到微博舆情数据"}
+
+        # 按股票名称匹配
+        if stock_name:
+            match = df[df["name"] == stock_name]
+            if not match.empty:
+                score = float(match.iloc[0]["rate"])
+                return {
+                    "success": True,
+                    "code": code,
+                    "name": stock_name,
+                    "score": score,
+                    "interpretation": _interpret_weibo_score(score),
+                }
+
+        return {"success": False, "message": f"{stock_name or code} 不在微博舆情覆盖范围内"}
+
+    except Exception as e:
+        logger.error(f"获取微博舆情失败: {e}")
+        return {"success": False, "message": str(e)}
+
+
+def _interpret_weibo_score(score: float) -> str:
+    """解读微博情绪分"""
+    if score < -0.5:
+        return "明显负面"
+    elif score < -0.3:
+        return "偏负面"
+    elif score < 0.3:
+        return "中性"
+    elif score < 0.5:
+        return "偏正面"
+    else:
+        return "明显正面"
+
+
+def get_multi_source_news_data(
+    code: str,
+    stock_name: str = "",
+    search_tool=None,
+    use_tavily_fallback: bool = True
+) -> Dict[str, Any]:
+    """
+    多源新闻情绪数据聚合
+
+    整合 AKShare 免费数据源，条件触发 Tavily 补充。
+    任一数据源失败不阻塞整体流程。
+
+    Args:
+        code: 股票代码
+        stock_name: 股票名称
+        search_tool: Tavily搜索工具（可选）
+        use_tavily_fallback: AKShare新闻不足时是否触发Tavily
+
+    Returns:
+        聚合后的多源数据
+    """
+    code = _normalize_code(code)
+
+    result = {
+        "code": code,
+        "name": stock_name,
+        "news": {"success": False, "news": []},
+        "notices": {"success": False},
+        "reports": {"success": False},
+        "weibo": {"success": False},
+        "tavily_supplement": None,
+        "data_completeness": 0,  # 数据完整度 0-4
+    }
+
+    completeness = 0
+
+    # 1. AKShare 新闻
+    news_data = get_akshare_news_data(code, stock_name)
+    result["news"] = news_data
+    if news_data.get("success"):
+        completeness += 1
+
+    # 2. 公告摘要
+    notice_data = get_notice_summary(code, days=30)
+    result["notices"] = notice_data
+    if notice_data.get("success"):
+        completeness += 1
+
+    # 3. 研报摘要
+    report_data = get_report_summary(code, days=90)
+    result["reports"] = report_data
+    if report_data.get("success"):
+        completeness += 1
+
+    # 4. 微博情绪
+    weibo_data = get_weibo_sentiment(code, stock_name)
+    result["weibo"] = weibo_data
+    if weibo_data.get("success"):
+        completeness += 1
+
+    # 5. Tavily 补充（条件触发）
+    news_count = news_data.get("news_count", 0)
+    if use_tavily_fallback and search_tool and news_count < 3:
+        try:
+            tavily_result = search_tool.search_stock_news(stock_name, code)
+            if tavily_result and tavily_result.get("success"):
+                result["tavily_supplement"] = tavily_result
+        except Exception as e:
+            logger.warning(f"Tavily补充搜索失败: {e}")
+
+    result["data_completeness"] = completeness
+
+    return result
+
+
 def calculate_sentiment_score(data: Dict[str, Any]) -> float:
     """
     计算情绪评分

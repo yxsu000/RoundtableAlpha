@@ -86,6 +86,9 @@ class RiskManager(BaseAgent):
         # 获取分析师报告
         reports = self._get_analyst_reports(state)
 
+        # 获取量化风险指标
+        risk_metrics = state.get("quantitative_risk_metrics")
+
         # 获取历史经验
         past_lessons = ""
         if self.memory:
@@ -110,7 +113,8 @@ class RiskManager(BaseAgent):
             investment_plan=investment_plan,
             reports=reports,
             history=history,
-            past_lessons=past_lessons
+            past_lessons=past_lessons,
+            risk_metrics=risk_metrics
         )
 
         # 调用LLM
@@ -121,6 +125,10 @@ class RiskManager(BaseAgent):
 
         # 解析决策
         decision = self._parse_decision(content)
+
+        # 应用量化风控规则（可覆盖 LLM 判断）
+        if risk_metrics:
+            decision = self._apply_risk_rules(risk_metrics, decision)
 
         return AgentResult(
             agent_name="RiskManager",
@@ -140,7 +148,8 @@ class RiskManager(BaseAgent):
         investment_plan: str,
         reports: str,
         history: str,
-        past_lessons: str
+        past_lessons: str,
+        risk_metrics: Optional[Dict[str, Any]] = None
     ) -> str:
         """构建评判prompt"""
         prompt_parts = [
@@ -149,9 +158,22 @@ class RiskManager(BaseAgent):
             investment_plan,
             "\n## 分析师报告摘要\n",
             reports,
-            "\n## 风险辩论记录\n",
-            history if history else "暂无辩论记录",
         ]
+
+        # 量化风险数据
+        if risk_metrics:
+            prompt_parts.append("\n## 量化风险数据（基于近一年历史数据）\n")
+            prompt_parts.append(f"- 年化波动率: {risk_metrics['volatility']:.1%}")
+            prompt_parts.append(f"- 最大回撤: {risk_metrics['max_drawdown']:.1%}")
+            prompt_parts.append(f"- 年化收益率: {risk_metrics['annualized_return']:.1%}")
+            prompt_parts.append(f"- 夏普比率: {risk_metrics['sharpe_ratio']:.2f}")
+            prompt_parts.append(f"- 近20日波动率: {risk_metrics['recent_volatility']:.1%}")
+            if risk_metrics.get("atr_pct"):
+                prompt_parts.append(f"- ATR占股价比: {risk_metrics['atr_pct']:.1%}")
+            prompt_parts.append("\n请在决策中充分考虑以上量化指标。")
+
+        prompt_parts.append("\n## 风险辩论记录\n")
+        prompt_parts.append(history if history else "暂无辩论记录")
 
         if past_lessons:
             prompt_parts.append("\n## 历史经验教训\n")
@@ -199,24 +221,46 @@ class RiskManager(BaseAgent):
 
     def _parse_decision(self, content: str) -> Dict[str, Any]:
         """解析决策"""
+        import re
         content_lower = content.lower()
 
-        # 检测评级类型
-        if "买入" in content or "buy" in content_lower:
-            rating = "buy"
-            confidence = 0.80
-        elif "增仓" in content or "overweight" in content_lower:
-            rating = "overweight"
-            confidence = 0.75
-        elif "减仓" in content or "underweight" in content_lower:
-            rating = "underweight"
-            confidence = 0.75
-        elif "卖出" in content or "sell" in content_lower:
-            rating = "sell"
-            confidence = 0.80
-        else:
-            rating = "hold"
-            confidence = 0.65
+        rating = None
+        confidence = 0.65
+
+        # 优先从结构化声明中提取（如 "评级：卖出 (Sell)"、"最终交易决策：买入"）
+        rating_pattern = r'(?:评级|决策|建议|交易决策)[：:\s]*\*{0,2}(强烈买入|买入|增持|持有|减持|卖出|强烈卖出|buy|sell|hold|overweight|underweight)'
+        matches = re.findall(rating_pattern, content, re.IGNORECASE)
+        if matches:
+            last = matches[-1].lower()
+            if last in ("buy", "买入", "强烈买入", "overweight", "增持"):
+                rating = "buy" if last in ("buy", "买入", "强烈买入") else "overweight"
+                confidence = 0.80 if last in ("buy", "买入", "强烈买入") else 0.75
+            elif last in ("sell", "卖出", "强烈卖出", "underweight", "减持"):
+                rating = "sell" if last in ("sell", "卖出", "强烈卖出") else "underweight"
+                confidence = 0.80 if last in ("sell", "卖出", "强烈卖出") else 0.75
+            else:
+                rating = "hold"
+                confidence = 0.65
+
+        # 如果没有结构化声明，在文末500字符中做子串匹配
+        if not rating:
+            tail = content[-500:]
+            tail_lower = tail.lower()
+            if "卖出" in tail or "sell" in tail_lower:
+                rating = "sell"
+                confidence = 0.80
+            elif "减仓" in tail or "underweight" in tail_lower:
+                rating = "underweight"
+                confidence = 0.75
+            elif "买入" in tail or "buy" in tail_lower:
+                rating = "buy"
+                confidence = 0.80
+            elif "增仓" in tail or "overweight" in tail_lower:
+                rating = "overweight"
+                confidence = 0.75
+            else:
+                rating = "hold"
+                confidence = 0.65
 
         # 根据论据强度调整置信度
         strength_keywords = ["强烈", "明确", "确定", "肯定", "推荐"]
@@ -233,3 +277,50 @@ class RiskManager(BaseAgent):
             "rating": rating,
             "confidence": max(0.4, min(0.95, confidence))
         }
+
+    def _apply_risk_rules(
+        self,
+        metrics: Dict[str, Any],
+        decision: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        """
+        应用量化风控规则
+
+        硬性规则不可被 LLM 覆盖，用于兜底极端风险场景。
+
+        Args:
+            metrics: 量化风险指标
+            decision: LLM 解析出的决策 {"rating": ..., "confidence": ...}
+
+        Returns:
+            经规则校验后的决策
+        """
+        rating = decision.get("rating", "hold")
+        confidence = decision.get("confidence", 0.65)
+
+        max_dd = abs(metrics.get("max_drawdown", 0))
+        volatility = metrics.get("volatility", 0)
+        sharpe = metrics.get("sharpe_ratio", 0)
+
+        # 规则1: 最大回撤超过 30% → 强制降级为 underweight
+        if max_dd > 0.30 and rating in ("buy", "overweight"):
+            logger.warning(f"风控规则触发: 最大回撤 {max_dd:.1%} > 30%, 评级从 {rating} 降为 underweight")
+            return {"rating": "underweight", "confidence": 0.85, "rule_override": "回撤超限"}
+
+        # 规则2: 波动率超过 50% → 最高只能 hold
+        if volatility > 0.50 and rating in ("buy", "overweight"):
+            logger.warning(f"风控规则触发: 波动率 {volatility:.1%} > 50%, 评级从 {rating} 降为 hold")
+            return {"rating": "hold", "confidence": 0.80, "rule_override": "波动率过高"}
+
+        # 规则3: 夏普比率 < 0 且 LLM 建议买入 → 降为 hold
+        if sharpe < 0 and rating == "buy":
+            logger.warning(f"风控规则触发: 夏普比率 {sharpe:.2f} < 0, 评级从 buy 降为 hold")
+            return {"rating": "hold", "confidence": 0.75, "rule_override": "风险补偿不足"}
+
+        # 规则4: 近期波动率急剧放大（超过年化波动率 1.5 倍）→ 降低置信度
+        recent_vol = metrics.get("recent_volatility", 0)
+        if volatility > 0 and recent_vol > volatility * 1.5:
+            confidence = max(0.4, confidence - 0.10)
+            logger.info(f"风控提示: 近期波动率 {recent_vol:.1%} 显著高于年均 {volatility:.1%}, 置信度下调")
+
+        return {"rating": rating, "confidence": confidence}

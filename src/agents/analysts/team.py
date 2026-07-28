@@ -152,6 +152,9 @@ class AnalystTeam:
                         confidence=0.0
                     )
 
+        # 交叉验证（新闻面 vs 资金面）
+        self._cross_validate(results)
+
         return results
 
     def _safe_execute(self, analyst, state: Dict) -> AgentResult:
@@ -165,6 +168,45 @@ class AnalystTeam:
                 content=f"执行异常: {str(e)}",
                 confidence=0.0
             )
+
+    def _cross_validate(self, results: Dict[str, AgentResult]) -> None:
+        """
+        新闻面与资金面交叉验证
+
+        比较 NewsAnalyst 和 SentimentAnalyst 的评分，
+        当分歧超过30分时在双方metadata中标注警告。
+        """
+        news_result = results.get("news")
+        sentiment_result = results.get("sentiment")
+
+        if not news_result or not sentiment_result:
+            return
+
+        # 获取评分（优先用metadata中的score，兼容旧版confidence*100）
+        news_score = news_result.metadata.get("score")
+        if news_score is None:
+            news_score = news_result.confidence * 100 if news_result.confidence > 0 else None
+
+        sentiment_score = sentiment_result.metadata.get("score")
+        if sentiment_score is None:
+            sentiment_score = sentiment_result.confidence * 100 if sentiment_result.confidence > 0 else None
+
+        if news_score is None or sentiment_score is None:
+            return
+
+        divergence = abs(news_score - sentiment_score)
+
+        if divergence > 30:
+            # 判断分歧方向
+            if news_score > sentiment_score:
+                note = f"新闻面偏多({news_score:.0f}分)但资金面偏空({sentiment_score:.0f}分)，需警惕利好出尽"
+            else:
+                note = f"资金面偏多({sentiment_score:.0f}分)但新闻面偏空({news_score:.0f}分)，可能存在信息差"
+
+            warning = {"divergence": divergence, "note": note}
+            news_result.metadata["cross_validation"] = warning
+            sentiment_result.metadata["cross_validation"] = warning
+            logger.info(f"交叉验证: 新闻面与资金面分歧 {divergence:.0f}分 - {note}")
 
     def consolidate(self, results: Dict[str, AgentResult]) -> str:
         """
@@ -217,8 +259,12 @@ class AnalystTeam:
         }
 
         for name, result in results.items():
-            if result.confidence > 0:
-                scores[name] = result.confidence * 100
+            # 优先使用metadata中的score（新版分析师），兼容旧版confidence*100
+            score = result.metadata.get("score")
+            if score is None and result.confidence > 0:
+                score = result.confidence * 100
+            if score is not None and score > 0:
+                scores[name] = score
 
         # 加权平均
         total_weight = 0

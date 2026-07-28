@@ -215,27 +215,44 @@ class PortfolioManager(BaseAgent):
 
     def _parse_decision(self, content: str) -> Dict[str, Any]:
         """解析最终决策"""
-        # 检测评级
-        if "强烈买入" in content:
-            rating = "强烈买入"
-            action = "buy"
-            confidence = 0.85
-        elif "买入" in content:
-            rating = "买入"
-            action = "buy"
-            confidence = 0.75
-        elif "卖出" in content:
-            rating = "卖出"
-            action = "sell"
-            confidence = 0.75
-        elif "减持" in content:
-            rating = "减持"
-            action = "sell"
-            confidence = 0.65
-        else:
-            rating = "持有"
-            action = "hold"
-            confidence = 0.6
+        import re
+
+        rating = None
+        action = None
+        confidence = 0.6
+
+        # 优先从结构化声明中提取评级（如 "评级：卖出"、"评级：**买入**"、"投资建议：卖出 (Sell)"）
+        rating_pattern = r'(?:评级|投资决策|投资建议)[：:\s]*\*{0,2}(强烈买入|买入|增持|持有|减持|卖出|强烈卖出)'
+        matches = re.findall(rating_pattern, content)
+        if matches:
+            # 取最后一个匹配（结论通常在文末）
+            rating = matches[-1]
+
+        # 如果没有结构化声明，在文末500字符中做子串匹配
+        if not rating:
+            tail = content[-500:]
+            if "强烈买入" in tail:
+                rating = "强烈买入"
+            elif "卖出" in tail or "强烈卖出" in tail:
+                rating = "卖出"
+            elif "减持" in tail:
+                rating = "减持"
+            elif "买入" in tail:
+                rating = "买入"
+            else:
+                rating = "持有"
+
+        # 映射到 action 和 confidence
+        rating_map = {
+            "强烈买入": ("buy", 0.85),
+            "买入": ("buy", 0.75),
+            "增持": ("buy", 0.70),
+            "持有": ("hold", 0.60),
+            "减持": ("sell", 0.65),
+            "卖出": ("sell", 0.75),
+            "强烈卖出": ("sell", 0.85),
+        }
+        action, confidence = rating_map.get(rating, ("hold", 0.6))
 
         # 根据确定性调整
         certainty_keywords = ["明确", "确定", "高确定性", "强烈建议"]

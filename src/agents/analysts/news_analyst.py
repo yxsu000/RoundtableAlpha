@@ -1,20 +1,21 @@
 # src/agents/analysts/news_analyst.py
 """
-新闻分析师
+新闻分析师（多源数据增强版）
 
 职责：
-1. 公司新闻分析
-2. 行业动态追踪
-3. 政策影响评估
-4. 市场事件解读
+1. 多源新闻数据聚合（AKShare + Tavily）
+2. 结构化情绪分析
+3. 规则评分 + LLM修正
+4. 事件提取与信号生成
 """
 
-from typing import Dict, Any, Optional
-from datetime import datetime
+import json
+import re
+from typing import Dict, Any, Optional, List
 
 from src.agents.base import BaseAgent, AgentResult
 from src.agents.utils.analyst_tools import (
-    get_news_data,
+    get_multi_source_news_data,
     build_stock_context,
 )
 from src.utils.logger import get_logger
@@ -24,47 +25,66 @@ logger = get_logger(__name__)
 
 class NewsAnalyst(BaseAgent):
     """
-    新闻分析师
+    新闻分析师（多源数据增强版）
 
-    负责从新闻面角度分析股票，包括：
-    - 公司新闻解读
-    - 行业动态追踪
-    - 政策影响评估
-    - 市场事件分析
+    数据源：
+    - AKShare stock_news_em（个股新闻）
+    - AKShare stock_individual_notice_report（公告）
+    - AKShare stock_research_report_em（研报）
+    - AKShare stock_js_weibo_report（微博情绪）
+    - Tavily（条件补充）
+
+    评分机制：规则基础分 + LLM修正（±15分）
     """
 
-    SYSTEM_PROMPT = """你是一位新闻分析师，负责：
+    SYSTEM_PROMPT = """你是一位资深A股新闻情绪分析师，负责从多维度信息中判断股票的情绪面。
 
-1. **公司新闻**：
-   - 重大公告解读
-   - 业绩预告分析
-   - 资本运作事件
-   - 管理层变动
+你的分析维度：
+1. **新闻面**：公司新闻、行业动态、政策影响
+2. **公告面**：业绩预告、股权变动、重大合同等
+3. **机构观点**：研报评级、盈利预测、关注度变化
+4. **社交情绪**：微博等社交媒体舆情
 
-2. **行业动态**：
-   - 行业政策变化
-   - 竞争格局演变
-   - 技术发展趋势
-   - 供需关系变化
+分析原则：
+- 区分短期影响（1-5天）和长期影响（1月+）
+- 评估事件的影响幅度（high/medium/low）
+- 识别矛盾信号（如机构看好但社交情绪差）
+- 数据不足时降低confidence，不要强行判断
 
-3. **宏观环境**：
-   - 经济政策影响
-   - 货币政策变化
-   - 国际形势影响
-   - 地缘政治风险
+输出要求：严格按JSON格式输出，不要添加额外文字。"""
 
-4. **市场情绪**：
-   - 市场热点追踪
-   - 投资者情绪
-   - 资金流向变化
+    # 结构化输出指令
+    OUTPUT_INSTRUCTION = """
+请严格以JSON格式输出分析结果（用```json包裹）：
+{
+  "overall_sentiment": "positive|negative|neutral|mixed",
+  "overall_score": 65,
+  "confidence": 0.75,
+  "dimension_scores": {
+    "news": 70,
+    "announcement": 60,
+    "institutional": 80,
+    "social": 35
+  },
+  "key_events": [
+    {
+      "title": "事件标题",
+      "source": "news|announcement|report|social",
+      "sentiment": "positive|negative|neutral",
+      "impact": "high|medium|low",
+      "duration": "short|medium|long"
+    }
+  ],
+  "risk_factors": ["风险1"],
+  "catalysts": ["催化剂1"],
+  "summary": "一段话总结（50字内）"
+}
 
-请分析新闻对股价的潜在影响，给出利好/利空判断。
-
-分析要点：
-- 评估新闻的重要性和影响力
-- 判断新闻对股价的短期和长期影响
-- 识别潜在风险和机会
-- 给出综合判断和投资建议"""
+注意：
+- overall_score: 0-100，50为中性，越高越利好
+- confidence: 0.0-1.0，数据越充分越高
+- 如果某维度无数据，该维度分数设为50（中性）
+- key_events最多5个，按重要性排序"""
 
     @property
     def system_prompt(self) -> str:
@@ -85,7 +105,7 @@ class NewsAnalyst(BaseAgent):
             name: 智能体名称
             llm_client: LLM客户端
             adapter: 数据适配器（可选）
-            search_tool: 搜索工具（用于获取新闻）
+            search_tool: 搜索工具（Tavily，用于补充搜索）
             memory: 记忆系统（可选）
         """
         super().__init__(name, llm_client, memory)
@@ -94,13 +114,13 @@ class NewsAnalyst(BaseAgent):
 
     def execute(self, state: Dict[str, Any]) -> AgentResult:
         """
-        执行新闻分析
+        执行多源新闻情绪分析
 
         Args:
             state: 工作流状态，包含 stock_code 等信息
 
         Returns:
-            AgentResult: 新闻分析结果
+            AgentResult: 新闻分析结果（含结构化metadata）
         """
         stock_code = state.get("stock_code", "")
         if not stock_code:
@@ -111,27 +131,26 @@ class NewsAnalyst(BaseAgent):
             )
 
         try:
-            # 获取股票名称
             stock_name = state.get("stock_name", "")
             if not stock_name and self.adapter:
                 stock_info = self.adapter.get_stock_info(stock_code)
                 stock_name = stock_info.get("name", "")
 
-            # 1. 获取新闻数据
-            news_data = get_news_data(
-                search_tool=self.search_tool,
-                stock_name=stock_name,
+            # 1. 获取多源数据
+            multi_data = get_multi_source_news_data(
                 code=stock_code,
-                days=7
+                stock_name=stock_name,
+                search_tool=self.search_tool,
+                use_tavily_fallback=True
             )
 
             # 2. 构建分析prompt
-            prompt = self._build_analysis_prompt(stock_code, stock_name, news_data)
+            prompt = self._build_analysis_prompt(stock_code, stock_name, multi_data)
 
             # 3. 获取历史经验
             past_lessons = ""
             if self.memory:
-                situation = self._build_situation(news_data)
+                situation = self._build_situation(multi_data)
                 past_lessons = self.get_past_experiences(situation, n=2)
 
             if past_lessons:
@@ -143,22 +162,36 @@ class NewsAnalyst(BaseAgent):
                 user_message=prompt
             )
 
-            # 5. 计算新闻评分
-            score = self._calculate_score(news_data, analysis_content)
+            # 5. 解析结构化输出
+            structured = self._parse_structured_output(analysis_content)
 
-            # 6. 提取关键信号
-            signals = self._extract_signals(news_data, analysis_content)
+            # 6. 计算最终评分（规则基础分 + LLM修正）
+            rule_score = self._calculate_rule_base_score(multi_data)
+            final_score = self._apply_llm_correction(rule_score, structured)
+
+            # 7. 提取信号
+            signals = self._extract_signals_from_structured(structured, multi_data)
+
+            # 8. 构建confidence
+            confidence = self._calculate_confidence(multi_data, structured)
 
             return AgentResult(
                 agent_name="NewsAnalyst",
                 content=analysis_content,
-                confidence=score / 100,
+                confidence=confidence,
                 metadata={
                     "stock_code": stock_code,
                     "stock_name": stock_name,
-                    "score": score,
+                    "score": final_score,
+                    "rule_base_score": rule_score,
+                    "sentiment": structured.get("overall_sentiment", "neutral"),
+                    "dimension_scores": structured.get("dimension_scores", {}),
+                    "key_events": structured.get("key_events", []),
+                    "risk_factors": structured.get("risk_factors", []),
+                    "catalysts": structured.get("catalysts", []),
                     "signals": signals,
-                    "news_count": news_data.get("news_count", 0),
+                    "data_completeness": multi_data.get("data_completeness", 0),
+                    "news_count": multi_data.get("news", {}).get("news_count", 0),
                 }
             )
 
@@ -175,100 +208,280 @@ class NewsAnalyst(BaseAgent):
         self,
         code: str,
         name: str,
-        news_data: Dict
+        multi_data: Dict
     ) -> str:
-        """构建分析prompt"""
-        prompt = f"""请分析以下股票的新闻面：
-
-## 股票信息
-- 代码：{code}
-- 名称：{name}
+        """构建多源分析prompt"""
+        prompt = f"""请分析 {name}({code}) 的新闻情绪面。以下是多维度信息：
 
 """
-
-        # 添加新闻内容
+        # === 新闻部分 ===
+        news_data = multi_data.get("news", {})
         if news_data.get("success") and news_data.get("news"):
-            prompt += "## 相关新闻\n\n"
-            for i, news in enumerate(news_data.get("news", []), 1):
-                prompt += f"### 新闻{i}\n"
-                prompt += f"- 标题：{news.get('title', '无标题')}\n"
-                if news.get("content"):
-                    prompt += f"- 内容摘要：{news.get('content')[:200]}...\n"
-                if news.get("source"):
-                    prompt += f"- 来源：{news.get('source')}\n"
+            news_list = news_data["news"]
+            prompt += f"## 📰 近期新闻（{len(news_list)}条，已按相关性排序）\n\n"
+            for n in news_list:
+                relevance_tag = {"strong": "强相关", "medium": "中相关", "weak": "弱相关"}.get(
+                    n.get("relevance", ""), ""
+                )
+                prompt += f"[{relevance_tag}] {n.get('publish_time', '')} | {n.get('source', '')}\n"
+                prompt += f"  标题：{n.get('title', '')}\n"
+                if n.get("content"):
+                    prompt += f"  摘要：{n['content'][:200]}\n"
                 prompt += "\n"
         else:
-            prompt += "## 相关新闻\n\n"
-            prompt += news_data.get("message", "暂未获取到相关新闻数据")
-            prompt += "\n\n请基于一般市场情况进行分析。\n"
+            prompt += "## 📰 近期新闻\n\n暂无有效新闻数据。\n\n"
 
-        prompt += """---
+        # === Tavily补充 ===
+        tavily = multi_data.get("tavily_supplement")
+        if tavily and tavily.get("success"):
+            tavily_results = tavily.get("results", [])
+            if tavily_results:
+                prompt += "### 补充搜索（行业/宏观）\n\n"
+                for r in tavily_results[:3]:
+                    prompt += f"- {r.get('title', '')}: {str(r.get('content', ''))[:150]}\n"
+                prompt += "\n"
 
-请给出：
-1. **新闻概述**：近期主要新闻事件总结
-2. **影响分析**：新闻对股价的潜在影响（利好/利空/中性）
-3. **风险评估**：需要关注的主要风险点
-4. **新闻面评分**：0-100分（50为中性，越高越利好）
-5. **投资建议**：基于新闻面的投资建议
+        # === 公告部分 ===
+        notices = multi_data.get("notices", {})
+        if notices.get("success") and notices.get("total", 0) > 0:
+            prompt += f"## 📋 近期公告（近30天共{notices['total']}条）\n\n"
 
-注意：
-- 如果没有获取到新闻数据，请说明数据限制
-- 分析时考虑新闻的时效性和重要性
-- 区分短期影响和长期影响"""
+            high = notices.get("high_priority", [])
+            if high:
+                prompt += "重要公告：\n"
+                for n in high:
+                    prompt += f"- [{n.get('date', '')}] {n.get('title', '')}（{n.get('type', '')}）\n"
+
+            medium = notices.get("medium_priority", [])
+            if medium:
+                prompt += "其他关注：\n"
+                for n in medium:
+                    prompt += f"- [{n.get('date', '')}] {n.get('title', '')}（{n.get('type', '')}）\n"
+
+            if notices.get("low_count", 0) > 0:
+                prompt += f"常规公告：{notices['low_count']}条\n"
+            prompt += "\n"
+        else:
+            prompt += "## 📋 近期公告\n\n暂无近期公告数据。\n\n"
+
+        # === 研报部分 ===
+        reports = multi_data.get("reports", {})
+        if reports.get("success") and reports.get("count", 0) > 0:
+            prompt += f"## 📊 机构研报（近3月{reports['count']}篇）\n\n"
+
+            # 评级分布
+            rating_dist = reports.get("rating_distribution", {})
+            if rating_dist:
+                dist_str = " | ".join(f"{k}{v}" for k, v in rating_dist.items())
+                prompt += f"评级分布：{dist_str}\n"
+
+            # 一致预期
+            eps = reports.get("consensus_eps")
+            if eps:
+                prompt += f"一致预期EPS：{eps}元\n"
+
+            # 关注度
+            trend = reports.get("attention_trend", "")
+            if trend:
+                prompt += f"关注度趋势：{trend}\n"
+
+            # 最新研报
+            latest = reports.get("latest_reports", [])
+            if latest:
+                prompt += "最新研报：\n"
+                for r in latest:
+                    prompt += f"- [{r.get('institution', '')}/{r.get('rating', '')}] {r.get('title', '')}\n"
+            prompt += "\n"
+        else:
+            prompt += "## 📊 机构研报\n\n暂无近期研报数据。\n\n"
+
+        # === 微博情绪 ===
+        weibo = multi_data.get("weibo", {})
+        if weibo.get("success"):
+            score = weibo.get("score", 0)
+            interp = weibo.get("interpretation", "")
+            prompt += f"## 💬 社交媒体情绪\n\n"
+            prompt += f"微博舆情分：{score:.2f}（{interp}，范围-1到+1）\n\n"
+        else:
+            prompt += "## 💬 社交媒体情绪\n\n暂无微博舆情数据（非热门股）。\n\n"
+
+        # === 输出要求 ===
+        prompt += "---\n\n"
+        prompt += self.OUTPUT_INSTRUCTION
 
         return prompt
 
-    def _build_situation(self, news_data: Dict) -> str:
-        """构建情境描述"""
-        if not news_data.get("success") or not news_data.get("news"):
-            return "无新闻数据"
+    def _parse_structured_output(self, content: str) -> Dict[str, Any]:
+        """
+        解析LLM的JSON结构化输出
 
-        # 提取新闻标题关键词
-        titles = [n.get("title", "")[:30] for n in news_data.get("news", [])[:3]]
-        return f"相关新闻: {'; '.join(titles)}"
+        支持：
+        - ```json ... ``` 包裹
+        - 直接JSON文本
+        - 解析失败返回空字典（降级处理）
+        """
+        if not content:
+            return {}
 
-    def _calculate_score(self, news_data: Dict, analysis_content: str) -> float:
-        """计算新闻评分"""
-        score = 50  # 基础分
+        # 尝试提取 ```json ... ``` 块
+        json_match = re.search(r'```json\s*(.*?)\s*```', content, re.DOTALL)
+        if json_match:
+            json_str = json_match.group(1)
+        else:
+            # 尝试找到第一个 { 和最后一个 }
+            start = content.find('{')
+            end = content.rfind('}')
+            if start != -1 and end != -1 and end > start:
+                json_str = content[start:end + 1]
+            else:
+                return {}
 
-        # 如果没有新闻数据，返回中性评分
-        if not news_data.get("success") or not news_data.get("news"):
-            return score
+        try:
+            return json.loads(json_str)
+        except json.JSONDecodeError as e:
+            logger.warning(f"JSON解析失败: {e}")
+            return {}
 
-        # 基于分析内容判断
-        content_lower = analysis_content.lower()
+    def _calculate_rule_base_score(self, multi_data: Dict) -> float:
+        """
+        计算规则基础分（可解释、稳定）
 
-        # 利好消息关键词
-        positive_keywords = ["利好", "增长", "突破", "创新高", "盈利", "扩张", "合作", "中标", "业绩", "向好"]
-        for kw in positive_keywords:
-            if kw in analysis_content:
-                score += 3
+        基于研报评级、微博情绪、公告事件等客观数据
+        """
+        base = 50.0
 
-        # 利空消息关键词
-        negative_keywords = ["利空", "下降", "亏损", "下滑", "风险", "减持", "处罚", "诉讼", "质疑"]
-        for kw in negative_keywords:
-            if kw in analysis_content:
-                score -= 3
+        # 1. 研报评级贡献（权重最大，最客观）
+        reports = multi_data.get("reports", {})
+        if reports.get("success"):
+            rating_dist = reports.get("rating_distribution", {})
+            total = max(sum(rating_dist.values()), 1)
+            buy_count = rating_dist.get("买入", 0) + rating_dist.get("增持", 0)
+            sell_count = rating_dist.get("减持", 0) + rating_dist.get("卖出", 0)
+            buy_ratio = buy_count / total
+            base += (buy_ratio - 0.5) * 30  # 全买入→+15，全减持→-15
 
-        return max(0, min(100, score))
+        # 2. 微博情绪贡献
+        weibo = multi_data.get("weibo", {})
+        if weibo.get("success"):
+            weibo_score = weibo.get("score", 0)
+            base += weibo_score * 10  # -1→-10, +1→+10
 
-    def _extract_signals(self, news_data: Dict, analysis_content: str) -> list:
-        """提取关键信号"""
+        # 3. 公告事件贡献
+        notices = multi_data.get("notices", {})
+        if notices.get("success"):
+            high_notices = notices.get("high_priority", [])
+            for n in high_notices:
+                notice_type = n.get("type", "")
+                if "业绩预告" in notice_type or "业绩快报" in notice_type:
+                    base += 5
+                elif "股权变动" in notice_type:
+                    base -= 3
+                elif "诉讼仲裁" in notice_type or "处罚" in notice_type:
+                    base -= 5
+                elif "分配方案" in notice_type:
+                    base += 3
+                elif "重大资产重组" in notice_type:
+                    base += 4
+
+        return max(0, min(100, base))
+
+    def _apply_llm_correction(self, base_score: float, structured: Dict) -> float:
+        """
+        应用LLM修正（±15分范围内）
+
+        LLM捕捉规则无法覆盖的情况（如新闻事件的深层影响）
+        """
+        if not structured:
+            return base_score
+
+        llm_score = structured.get("overall_score")
+        if llm_score is None:
+            return base_score
+
+        try:
+            llm_score = float(llm_score)
+            adjustment = max(-15, min(15, llm_score - base_score))
+            return max(0, min(100, base_score + adjustment))
+        except (ValueError, TypeError):
+            return base_score
+
+    def _calculate_confidence(self, multi_data: Dict, structured: Dict) -> float:
+        """
+        计算置信度
+
+        基于数据完整度和LLM自评confidence
+        """
+        # 数据完整度贡献（0-4个数据源）
+        completeness = multi_data.get("data_completeness", 0)
+        data_confidence = min(completeness / 4, 1.0) * 0.6  # 最高0.6
+
+        # LLM自评confidence贡献
+        llm_confidence = 0.4  # 默认
+        if structured and structured.get("confidence") is not None:
+            try:
+                llm_confidence = float(structured["confidence"]) * 0.4
+            except (ValueError, TypeError):
+                pass
+
+        return min(1.0, data_confidence + llm_confidence)
+
+    def _extract_signals_from_structured(
+        self,
+        structured: Dict,
+        multi_data: Dict
+    ) -> List[Dict]:
+        """从结构化输出和数据中提取信号"""
         signals = []
 
-        if not news_data.get("success") or not news_data.get("news"):
-            return signals
+        # 从LLM结构化输出提取
+        if structured:
+            key_events = structured.get("key_events", [])
+            for event in key_events[:3]:
+                sentiment = event.get("sentiment", "neutral")
+                direction = "buy" if sentiment == "positive" else \
+                           "sell" if sentiment == "negative" else "neutral"
+                signals.append({
+                    "type": f"事件:{event.get('title', '')}",
+                    "direction": direction,
+                    "strength": event.get("impact", "medium"),
+                    "source": event.get("source", "news"),
+                })
 
-        # 基于分析内容提取信号
-        if "利好" in analysis_content:
-            signals.append({"type": "新闻利好", "direction": "buy", "strength": "medium"})
-        elif "利空" in analysis_content:
-            signals.append({"type": "新闻利空", "direction": "sell", "strength": "medium"})
+        # 从研报评级提取
+        reports = multi_data.get("reports", {})
+        if reports.get("success"):
+            rating_dist = reports.get("rating_distribution", {})
+            total = max(sum(rating_dist.values()), 1)
+            buy_ratio = (rating_dist.get("买入", 0) + rating_dist.get("增持", 0)) / total
+            if buy_ratio > 0.8:
+                signals.append({"type": "机构一致看多", "direction": "buy", "strength": "strong"})
+            elif buy_ratio < 0.3:
+                signals.append({"type": "机构评级偏空", "direction": "sell", "strength": "medium"})
 
-        # 检查重要事件
-        important_events = ["业绩", "重组", "中标", "合作", "突破"]
-        for event in important_events:
-            if event in analysis_content:
-                signals.append({"type": f"重要事件:{event}", "direction": "neutral", "strength": "weak"})
+        # 从微博情绪提取
+        weibo = multi_data.get("weibo", {})
+        if weibo.get("success"):
+            score = weibo.get("score", 0)
+            if score > 0.5:
+                signals.append({"type": "社交情绪积极", "direction": "buy", "strength": "weak"})
+            elif score < -0.5:
+                signals.append({"type": "社交情绪消极", "direction": "sell", "strength": "weak"})
 
-        return signals[:5]  # 最多返回5个信号
+        return signals[:5]
+
+    def _build_situation(self, multi_data: Dict) -> str:
+        """构建情境描述（用于经验检索）"""
+        parts = []
+
+        news_data = multi_data.get("news", {})
+        if news_data.get("success") and news_data.get("news"):
+            titles = [n.get("title", "")[:20] for n in news_data["news"][:2]]
+            parts.append(f"新闻: {'; '.join(titles)}")
+
+        reports = multi_data.get("reports", {})
+        if reports.get("success"):
+            dist = reports.get("rating_distribution", {})
+            if dist:
+                parts.append(f"研报评级: {dist}")
+
+        return ", ".join(parts) if parts else "无多源数据"

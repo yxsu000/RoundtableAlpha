@@ -91,6 +91,9 @@ class ConservativeAnalyst(BaseAgent):
         # 获取分析师报告
         reports = self._get_analyst_reports(state)
 
+        # 获取量化风险指标
+        risk_metrics = state.get("quantitative_risk_metrics")
+
         # 获取历史经验
         past_lessons = ""
         if self.memory:
@@ -111,7 +114,8 @@ class ConservativeAnalyst(BaseAgent):
             aggressive_response=aggressive_response,
             neutral_response=neutral_response,
             past_lessons=past_lessons,
-            history=history
+            history=history,
+            risk_metrics=risk_metrics
         )
 
         # 调用LLM
@@ -139,7 +143,8 @@ class ConservativeAnalyst(BaseAgent):
         aggressive_response: str,
         neutral_response: str,
         past_lessons: str,
-        history: str
+        history: str,
+        risk_metrics: Optional[Dict[str, Any]] = None
     ) -> str:
         """构建分析prompt"""
         prompt_parts = ["## 投资计划\n"]
@@ -147,6 +152,18 @@ class ConservativeAnalyst(BaseAgent):
 
         prompt_parts.append("\n## 分析师报告摘要\n")
         prompt_parts.append(reports)
+
+        # 量化风险数据
+        if risk_metrics:
+            prompt_parts.append("\n## 量化风险数据（基于近一年历史数据）\n")
+            prompt_parts.append(f"- 年化波动率: {risk_metrics['volatility']:.1%}")
+            prompt_parts.append(f"- 最大回撤: {risk_metrics['max_drawdown']:.1%}")
+            prompt_parts.append(f"- 年化收益率: {risk_metrics['annualized_return']:.1%}")
+            prompt_parts.append(f"- 夏普比率: {risk_metrics['sharpe_ratio']:.2f}")
+            prompt_parts.append(f"- 近20日波动率: {risk_metrics['recent_volatility']:.1%}")
+            if risk_metrics.get("atr_pct"):
+                prompt_parts.append(f"- ATR占股价比: {risk_metrics['atr_pct']:.1%}")
+            prompt_parts.append("\n请结合以上量化数据，重点关注下行风险。")
 
         if history:
             prompt_parts.append("\n## 辩论历史\n")

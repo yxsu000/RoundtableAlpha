@@ -135,7 +135,8 @@ class PositionAnalyzer:
         positions: List[Dict[str, Any]],
         trades: List[Dict[str, Any]],
         period: Tuple[date, date],
-        benchmark_data: Optional[pd.DataFrame] = None
+        benchmark_data: Optional[pd.DataFrame] = None,
+        price_data: Optional[Dict[str, pd.DataFrame]] = None
     ) -> Dict[str, Any]:
         """
         执行持仓分析
@@ -145,6 +146,7 @@ class PositionAnalyzer:
             trades: 交易记录列表
             period: 分析周期 (start_date, end_date)
             benchmark_data: 基准指数数据
+            price_data: 各持仓股历史日线数据 {code: DataFrame}，从 DuckDB 获取
 
         Returns:
             分析结果字典
@@ -157,7 +159,9 @@ class PositionAnalyzer:
             "period": period,
             "summary": self._analyze_summary(position_objs),
             "profit_analysis": self._analyze_profit(position_objs, trade_objs),
-            "risk_analysis": self._analyze_risk(position_objs, trade_objs, benchmark_data),
+            "risk_analysis": self._analyze_risk(
+                position_objs, trade_objs, benchmark_data, price_data
+            ),
             "trade_analysis": self._analyze_trades(trade_objs),
             "suggestions": [],  # 由LLM模块填充
         }
@@ -228,7 +232,8 @@ class PositionAnalyzer:
         self,
         positions: List[Position],
         trades: List[Trade],
-        benchmark_data: Optional[pd.DataFrame] = None
+        benchmark_data: Optional[pd.DataFrame] = None,
+        price_data: Optional[Dict[str, pd.DataFrame]] = None
     ) -> Dict[str, Any]:
         """风险分析"""
         if not positions:
@@ -249,10 +254,100 @@ class PositionAnalyzer:
             elif top1_weight > 0.3:
                 result["concentration_risk"] = "medium"
 
-        # TODO: 计算最大回撤、波动率等指标
-        # 需要历史数据支持
+        # 计算组合级风险指标（最大回撤、波动率、夏普比率等）
+        if price_data:
+            portfolio_metrics = self._calculate_portfolio_metrics(
+                positions, price_data, benchmark_data
+            )
+            result.update(portfolio_metrics)
 
         return result
+
+    def _calculate_portfolio_metrics(
+        self,
+        positions: List[Position],
+        price_data: Dict[str, pd.DataFrame],
+        benchmark_data: Optional[pd.DataFrame] = None
+    ) -> Dict[str, Any]:
+        """
+        计算组合级风险收益指标
+
+        Args:
+            positions: 持仓列表
+            price_data: 各持仓股历史日线数据 {code: DataFrame}
+            benchmark_data: 基准指数日线数据
+
+        Returns:
+            组合风险收益指标字典
+        """
+        # 按市值计算持仓权重
+        total_value = sum(p.market_value for p in positions)
+        if total_value <= 0:
+            return {}
+
+        # 构建各股加权日收益率
+        returns_dict = {}
+        for p in positions:
+            if p.code not in price_data:
+                continue
+            df = price_data[p.code]
+            if df is None or df.empty or len(df) < 2:
+                continue
+
+            weight = p.market_value / total_value
+            stock_returns = df.set_index("trade_date")["close"].pct_change()
+            returns_dict[p.code] = stock_returns * weight
+
+        if not returns_dict:
+            return {}
+
+        # 对齐日期索引，加权求和得到组合日收益率
+        returns_df = pd.DataFrame(returns_dict)
+        portfolio_returns = returns_df.sum(axis=1).dropna()
+
+        if len(portfolio_returns) < 2:
+            return {}
+
+        # 基准收益率
+        benchmark_returns = None
+        if benchmark_data is not None and not benchmark_data.empty:
+            bm = benchmark_data.set_index("trade_date")
+            benchmark_returns = bm["close"].pct_change().dropna()
+            # 对齐索引
+            common_idx = portfolio_returns.index.intersection(benchmark_returns.index)
+            if len(common_idx) >= 2:
+                portfolio_returns = portfolio_returns.loc[common_idx]
+                benchmark_returns = benchmark_returns.loc[common_idx]
+            else:
+                benchmark_returns = None
+
+        # 调用已有方法计算指标
+        metrics = self.calculate_metrics(portfolio_returns, benchmark_returns)
+
+        # 附加风险等级评估
+        metrics["risk_level"] = self._assess_risk_level(metrics)
+
+        return metrics
+
+    def _assess_risk_level(self, metrics: Dict[str, float]) -> str:
+        """
+        基于量化指标评估风险等级
+
+        Args:
+            metrics: 风险收益指标字典
+
+        Returns:
+            风险等级: "low" / "medium" / "high"
+        """
+        max_dd = abs(metrics.get("max_drawdown", 0))
+        volatility = metrics.get("volatility", 0)
+
+        if max_dd > 0.30 or volatility > 0.40:
+            return "high"
+        elif max_dd > 0.15 or volatility > 0.25:
+            return "medium"
+        else:
+            return "low"
 
     def _analyze_trades(self, trades: List[Trade]) -> Dict[str, Any]:
         """交易分析"""

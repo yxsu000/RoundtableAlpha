@@ -10,6 +10,7 @@ from src.conversation.tools.screen_tool import ScreenStocksTool
 from src.conversation.tools.compare_tool import CompareStocksTool
 from src.conversation.tools.info_tool import StockInfoTool
 from src.conversation.tools.market_tool import MarketOverviewTool
+from src.conversation.tools.portfolio_tool import PortfolioAnalyzeTool
 
 __all__ = [
     "BaseTool",
@@ -20,4 +21,5 @@ __all__ = [
     "CompareStocksTool",
     "StockInfoTool",
     "MarketOverviewTool",
+    "PortfolioAnalyzeTool",
 ]

@@ -68,6 +68,10 @@ venv.bak/
 *.swo
 *~
 
+# AI tool local config
+.zcode/
+.claude/
+
 # Project specific
 data/
 logs/

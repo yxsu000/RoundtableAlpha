@@ -1,0 +1,116 @@
+"""
+DuckDB 客户端封装
+
+提供连接管理、DDL 初始化、查询和写入操作。
+"""
+
+import os
+from pathlib import Path
+from typing import Any, List, Optional
+
+import duckdb
+import pandas as pd
+
+from src.data.warehouse.schemas import SCHEMAS
+from src.utils.logger import get_logger
+
+logger = get_logger(__name__)
+
+
+class DuckDBClient:
+    """DuckDB 数仓客户端"""
+
+    def __init__(self, db_path: str = "./data/warehouse/stock.duckdb"):
+        self.db_path = db_path
+        self._conn: Optional[duckdb.DuckDBPyConnection] = None
+
+    @property
+    def conn(self) -> duckdb.DuckDBPyConnection:
+        if self._conn is None:
+            self._connect()
+        return self._conn
+
+    def _connect(self) -> None:
+        """建立连接，自动创建目录"""
+        db_dir = os.path.dirname(self.db_path)
+        if db_dir:
+            os.makedirs(db_dir, exist_ok=True)
+        self._conn = duckdb.connect(self.db_path)
+        logger.debug(f"DuckDB connected: {self.db_path}")
+
+    def ensure_database(self) -> None:
+        """确保所有表结构存在"""
+        for ddl in SCHEMAS:
+            self.conn.execute(ddl)
+        logger.info("DuckDB schema ensured")
+
+    def execute(self, sql: str, params: Optional[List[Any]] = None) -> None:
+        """执行写操作（INSERT/UPDATE/DELETE/DDL）"""
+        if params:
+            self.conn.execute(sql, params)
+        else:
+            self.conn.execute(sql)
+
+    def query_df(self, sql: str, params: Optional[List[Any]] = None) -> pd.DataFrame:
+        """执行查询，返回 DataFrame"""
+        if params:
+            return self.conn.execute(sql, params).fetchdf()
+        return self.conn.execute(sql).fetchdf()
+
+    def query_scalar(self, sql: str, params: Optional[List[Any]] = None) -> Any:
+        """执行查询，返回单个标量值"""
+        if params:
+            result = self.conn.execute(sql, params).fetchone()
+        else:
+            result = self.conn.execute(sql).fetchone()
+        return result[0] if result else None
+
+    def write_dataframe(
+        self,
+        df: pd.DataFrame,
+        table_name: str,
+        if_exists: str = "append",
+    ) -> int:
+        """
+        将 DataFrame 写入表
+
+        Args:
+            df: 数据
+            table_name: 目标表名
+            if_exists: 'append' | 'replace'
+
+        Returns:
+            写入行数
+        """
+        if df.empty:
+            return 0
+
+        if if_exists == "replace":
+            self.conn.execute(f"DELETE FROM {table_name}")
+
+        # 使用 DuckDB 的 register + INSERT 方式写入
+        self.conn.register("_tmp_df", df)
+        columns = ", ".join(df.columns.tolist())
+        self.conn.execute(
+            f"INSERT INTO {table_name} ({columns}) SELECT {columns} FROM _tmp_df"
+        )
+        self.conn.unregister("_tmp_df")
+
+        return len(df)
+
+    def table_count(self, table_name: str) -> int:
+        """获取表行数"""
+        return self.query_scalar(f"SELECT COUNT(*) FROM {table_name}") or 0
+
+    def close(self) -> None:
+        """关闭连接"""
+        if self._conn is not None:
+            self._conn.close()
+            self._conn = None
+            logger.debug("DuckDB connection closed")
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        self.close()

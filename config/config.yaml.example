@@ -17,11 +17,33 @@ data_sources:
     enabled: true
 
 # LLM配置
+# 参考 TradingAgents 的双层 LLM 架构：
+#   quick: 用于分析师、辩论者、交易员（高频调用，快速/便宜模型）
+#   deep:  用于研究经理、投资组合经理（关键决策，强模型）
+# 如果未配置 quick/deep 分组，系统会 fallback 到单一 llm 配置（向后兼容）
 llm:
-  # 默认使用的提供商: openai, claude, qwen, deepseek
+  # 默认使用的提供商: openai, claude, qwen, deepseek, custom
   provider: "openai"
 
-  # OpenAI配置
+  # 快速模型（分析师、辩论者、交易员、风控辩论）
+  # 环境变量: LLM_QUICK_MODEL, LLM_QUICK_BASE_URL, LLM_QUICK_API_KEY
+  quick:
+    model: "deepseek-chat"
+    base_url: "https://api.deepseek.com"
+    api_key: ""  # 留空则使用 LLM_API_KEY 或 LLM_QUICK_API_KEY
+    temperature: 0.7
+    max_tokens: 4000
+
+  # 深度模型（研究经理、投资组合经理 — 关键决策角色）
+  # 环境变量: LLM_DEEP_MODEL, LLM_DEEP_BASE_URL, LLM_DEEP_API_KEY
+  deep:
+    model: "deepseek-reasoner"
+    base_url: "https://api.deepseek.com"
+    api_key: ""  # 留空则使用 LLM_API_KEY 或 LLM_DEEP_API_KEY
+    temperature: 0.7
+    max_tokens: 8000
+
+  # OpenAI配置（预设提供商，向后兼容）
   openai:
     api_key: ""  # 填入你的API Key，或使用环境变量 ${OPENAI_API_KEY}
     base_url: ""  # 可选，用于代理或自定义端点
@@ -86,15 +108,9 @@ analysis:
 
 # 存储配置
 storage:
-  type: "sqlite"  # sqlite 或 postgresql
-  sqlite:
-    path: "./data/stock_analysis.db"
-  postgresql:
-    host: "localhost"
-    port: 5432
-    database: "stock_analysis"
-    user: ""
-    password: ""
+  type: "duckdb"
+  duckdb:
+    path: "./data/warehouse/stock.duckdb"
 
 # 缓存配置
 cache:

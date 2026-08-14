@@ -3,7 +3,7 @@ LLM客户端基类
 """
 
 from abc import ABC, abstractmethod
-from typing import Any, Dict, List, Optional, Generator
+from typing import Any, Dict, List, Optional, Generator, Type
 
 
 class BaseLLMClient(ABC):
@@ -67,6 +67,30 @@ class BaseLLMClient(ABC):
             模型响应文本
         """
         pass
+
+    def chat_with_system_structured(
+        self,
+        system_prompt: str,
+        user_message: str,
+        schema: Type[Any],
+        **kwargs
+    ) -> Optional[Any]:
+        """
+        带结构化输出的对话（参考 TradingAgents 的 invoke_structured_or_freetext 模式）
+
+        尝试让 LLM 以 JSON 格式输出并用 Pydantic schema 验证。
+        失败时返回 None，调用方应 fallback 到自由文本。
+
+        Args:
+            system_prompt: 系统提示
+            user_message: 用户消息
+            schema: Pydantic BaseModel 子类
+
+        Returns:
+            验证通过的 schema 实例，失败返回 None
+        """
+        # 默认实现：不支持结构化输出的客户端返回 None
+        return None
 
     def stream_chat(
         self,

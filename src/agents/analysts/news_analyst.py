@@ -23,6 +23,97 @@ from src.utils.logger import get_logger
 logger = get_logger(__name__)
 
 
+def render_news_report(structured: Dict[str, Any], multi_data: Dict[str, Any], final_score: float) -> str:
+    """
+    将新闻分析师的结构化 JSON 渲染为中文可读报告
+
+    LLM 仍按 JSON 输出，便于机器解析和评分；但最终报告展示使用此函数
+    渲染为 Markdown，避免用户看到原始 JSON。
+    """
+    if not structured:
+        completeness = multi_data.get("data_completeness", 0)
+        return "\n".join([
+            "### 新闻情绪分析",
+            "",
+            f"当前多源新闻数据完整度较低（{completeness}/4），未能形成可靠的结构化新闻判断。",
+            "系统已将该维度按中性处理，建议结合技术面、基本面和资金面综合判断。",
+        ])
+
+    sentiment_map = {
+        "positive": "偏正面",
+        "negative": "偏负面",
+        "neutral": "中性",
+        "mixed": "多空混杂",
+    }
+    sentiment = structured.get("overall_sentiment", "neutral")
+    sentiment_cn = sentiment_map.get(sentiment, sentiment)
+    confidence = structured.get("confidence", 0)
+
+    lines = [
+        "### 新闻情绪分析报告",
+        "",
+        f"**总体情绪**: {sentiment_cn}",
+        f"**综合评分**: {final_score:.0f}/100",
+        f"**置信度**: {float(confidence):.0%}" if isinstance(confidence, (int, float)) else f"**置信度**: {confidence}",
+        f"**数据完整度**: {multi_data.get('data_completeness', 0)}/4",
+        "",
+    ]
+
+    summary = structured.get("summary")
+    if summary:
+        lines.extend(["#### 核心摘要", summary, ""])
+
+    dimension_scores = structured.get("dimension_scores", {})
+    if dimension_scores:
+        name_map = {
+            "news": "新闻面",
+            "announcement": "公告面",
+            "institutional": "机构观点",
+            "social": "社交情绪",
+        }
+        lines.extend(["#### 分项评分", "", "| 维度 | 分数 |", "|------|-----:|"])
+        for key, value in dimension_scores.items():
+            lines.append(f"| {name_map.get(key, key)} | {value} |")
+        lines.append("")
+
+    key_events = structured.get("key_events", [])
+    if key_events:
+        source_map = {
+            "news": "新闻",
+            "announcement": "公告",
+            "report": "研报",
+            "social": "社交媒体",
+        }
+        impact_map = {"high": "高", "medium": "中", "low": "低"}
+        duration_map = {"short": "短期", "medium": "中期", "long": "长期"}
+        sentiment_event_map = {"positive": "利好", "negative": "利空", "neutral": "中性"}
+        lines.extend(["#### 关键事件", ""])
+        for event in key_events[:5]:
+            title = event.get("title", "未命名事件")
+            source = source_map.get(event.get("source", ""), event.get("source", ""))
+            event_sentiment = sentiment_event_map.get(event.get("sentiment", "neutral"), event.get("sentiment", "neutral"))
+            impact = impact_map.get(event.get("impact", "medium"), event.get("impact", "medium"))
+            duration = duration_map.get(event.get("duration", "short"), event.get("duration", "short"))
+            lines.append(f"- **{title}**（{source}｜{event_sentiment}｜影响{impact}｜{duration}）")
+        lines.append("")
+
+    risk_factors = structured.get("risk_factors", [])
+    if risk_factors:
+        lines.extend(["#### 风险因素", ""])
+        for item in risk_factors[:5]:
+            lines.append(f"- {item}")
+        lines.append("")
+
+    catalysts = structured.get("catalysts", [])
+    if catalysts:
+        lines.extend(["#### 潜在催化剂", ""])
+        for item in catalysts[:5]:
+            lines.append(f"- {item}")
+        lines.append("")
+
+    return "\n".join(lines).strip()
+
+
 class NewsAnalyst(BaseAgent):
     """
     新闻分析师（多源数据增强版）
@@ -175,9 +266,12 @@ class NewsAnalyst(BaseAgent):
             # 8. 构建confidence
             confidence = self._calculate_confidence(multi_data, structured)
 
+            # 9. 渲染为中文可读报告（原始JSON仅用于解析，不直接展示给用户）
+            rendered_content = render_news_report(structured, multi_data, final_score)
+
             return AgentResult(
                 agent_name="NewsAnalyst",
-                content=analysis_content,
+                content=rendered_content,
                 confidence=confidence,
                 metadata={
                     "stock_code": stock_code,

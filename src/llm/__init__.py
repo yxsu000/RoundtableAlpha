@@ -2,6 +2,10 @@
 LLM模块
 
 提供大语言模型接口封装和Prompt管理
+
+双层 LLM 架构（参考 TradingAgents）：
+- quick: 分析师、辩论者、交易员、风控辩论（高频调用，快速/便宜模型）
+- deep:  研究经理、投资组合经理（关键决策，强模型）
 """
 
 from src.llm.base import BaseLLMClient
@@ -17,6 +21,7 @@ __all__ = [
     "QwenClient",
     "PromptManager",
     "create_llm_client",
+    "create_llm_pair",
 ]
 
 
@@ -244,3 +249,72 @@ def list_available_models() -> dict:
             }
 
     return available
+
+
+def create_llm_pair() -> tuple:
+    """
+    创建双层 LLM 客户端对（参考 TradingAgents 的 quick_think/deep_think 架构）
+
+    - quick: 用于分析师、辩论者、交易员、风控辩论（高频调用，快速/便宜模型）
+    - deep:  用于研究经理、投资组合经理（关键决策，强模型）
+
+    配置优先级：
+    1. config.yaml 中的 llm.quick / llm.deep 分组
+    2. 环境变量 LLM_QUICK_* / LLM_DEEP_*
+    3. 通用 LLM_* 环境变量（fallback，两层共用同一模型）
+
+    Returns:
+        (quick_client, deep_client) 元组
+    """
+    import os
+    from src.config import Config
+
+    config = Config()
+
+    # 读取 quick 配置
+    quick_model = config.get("llm.quick.model")
+    quick_base_url = config.get("llm.quick.base_url")
+    quick_api_key = config.get("llm.quick.api_key")
+
+    # 读取 deep 配置
+    deep_model = config.get("llm.deep.model")
+    deep_base_url = config.get("llm.deep.base_url")
+    deep_api_key = config.get("llm.deep.api_key")
+
+    # 如果 quick/deep 均未配置，fallback 到单一 LLM（向后兼容）
+    if not quick_model and not deep_model:
+        print("[LLM] 未配置双层模型，使用单一 LLM（向后兼容模式）")
+        single_client = create_llm_client()
+        return single_client, single_client
+
+    # 通用 fallback 值
+    fallback_api_key = os.getenv("LLM_API_KEY", "")
+    fallback_base_url = os.getenv("LLM_BASE_URL", "")
+    fallback_model = os.getenv("LLM_MODEL", "gpt-4")
+
+    # 构建 quick client
+    quick_api_key = quick_api_key or fallback_api_key
+    quick_base_url = quick_base_url or fallback_base_url
+    quick_model = quick_model or fallback_model
+
+    # 构建 deep client
+    deep_api_key = deep_api_key or fallback_api_key
+    deep_base_url = deep_base_url or fallback_base_url
+    deep_model = deep_model or fallback_model
+
+    print(f"[LLM] 双层模型 — Quick: {quick_model}, Deep: {deep_model}")
+
+    quick_client = create_llm_client(
+        provider="custom",
+        api_key=quick_api_key,
+        base_url=quick_base_url,
+        model=quick_model,
+    )
+    deep_client = create_llm_client(
+        provider="custom",
+        api_key=deep_api_key,
+        base_url=deep_base_url,
+        model=deep_model,
+    )
+
+    return quick_client, deep_client

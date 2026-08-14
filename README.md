@@ -30,7 +30,7 @@
 | **研究员团队** | 多空辩论 | Bull研究员 vs Bear研究员，多角度验证 |
 | **交易员** | 交易决策 | 制定具体交易计划、止损止盈位 |
 | **风险团队** | 风险评估 | 激进/保守/中性三方辩论，量化风险 |
-| **投资组合经理** | 最终决策 | 综合所有信息给出投资建议 |
+| **投资组合经理** | 最终决策 | 综合所有信息给出投资建议，7档评级（强烈买入→强烈卖出） |
 
 **触发方式**：`深度分析华胜天成` 或 `全面分析平安银行`
 
@@ -61,10 +61,20 @@ pip install -r requirements.txt
 在项目根目录创建 `.env` 文件：
 
 ```bash
-# LLM API 配置
+# LLM API 配置（单模型，最简配置）
 LLM_API_KEY=your-api-key-here
 LLM_BASE_URL=https://coding.dashscope.aliyuncs.com/v1
 LLM_MODEL=kimi-k2.5
+
+# 可选：双层 LLM 配置（快速模型 + 深度模型，v2.3.0+）
+# quick 用于分析师/辩论者/交易员等高频调用，deep 用于研究经理/组合经理等关键决策
+# 配置后覆盖单模型设置；未配置则回退单模型（向后兼容）
+LLM_QUICK_MODEL=deepseek-chat
+LLM_QUICK_BASE_URL=https://api.deepseek.com
+LLM_QUICK_API_KEY=your-quick-key-here
+LLM_DEEP_MODEL=deepseek-reasoner
+LLM_DEEP_BASE_URL=https://api.deepseek.com
+LLM_DEEP_API_KEY=your-deep-key-here
 
 # 可选：联网搜索（Tavily API）
 TAVILY_API_KEY=your-tavily-key
@@ -282,12 +292,13 @@ stock_analysis/
          ▼
 ┌─────────────────┐
 │  多空辩论       │  ← Bull vs Bear 多轮辩论
-│                 │     研究主管综合判断
+│                 │     研究主管综合判断（deep模型）
 └────────┬────────┘
          │
          ▼
 ┌─────────────────┐
-│  交易员决策     │  ← 制定交易计划
+│  交易员决策     │  ← 制定交易计划（quick模型）
+│                 │     注入确定性行情快照
 │                 │     入场/出场/止损/止盈
 └────────┬────────┘
          │
@@ -299,8 +310,9 @@ stock_analysis/
          │
          ▼
 ┌─────────────────┐
-│  投资组合经理   │  ← 最终决策
-│                 │     评级 / 仓位 / 执行策略
+│  投资组合经理   │  ← 最终决策（deep模型）
+│                 │     注入确定性行情快照
+│                 │     7档评级 / 仓位 / 执行策略
 └─────────────────┘
 ```
 
@@ -319,13 +331,39 @@ stock_analysis/
 | **通义千问** | qwen-plus | 中文能力强 |
 | **OpenAI** | gpt-4 | 综合能力最强 |
 
+### 双层 LLM 架构（v2.3.0+）
+
+系统支持配置 **quick / deep 双模型**，兼顾成本与决策质量：
+
+| 层级 | 适用角色 | 建议模型 |
+|------|----------|----------|
+| **quick**（快速/便宜） | 分析师团队、多空辩论、交易员、风险团队 | deepseek-chat |
+| **deep**（强模型） | 研究经理、投资组合经理、反思系统 | deepseek-reasoner |
+
+配置方式：`config.yaml` 的 `llm.quick` / `llm.deep` 分组，或环境变量 `LLM_QUICK_*` / `LLM_DEEP_*`。未配置时自动回退单一 `llm` 配置（向后兼容）。
+
 ### config.yaml 配置
 
 ```yaml
 llm:
+  provider: openai          # 默认提供商
   api_key: ${LLM_API_KEY}
   base_url: ${LLM_BASE_URL}
   model: ${LLM_MODEL}
+
+  # v2.3.0+ 双层 LLM 配置（可选，未配置则回退上方单一 llm）
+  quick:                    # 分析师/辩论者/交易员/风控
+    model: "deepseek-chat"
+    base_url: "https://api.deepseek.com"
+    api_key: ""             # 留空则使用 LLM_API_KEY 或 LLM_QUICK_API_KEY
+    temperature: 0.7
+    max_tokens: 4000
+  deep:                     # 研究经理/投资组合经理等关键决策
+    model: "deepseek-reasoner"
+    base_url: "https://api.deepseek.com"
+    api_key: ""
+    temperature: 0.7
+    max_tokens: 8000
 
 data:
   primary_source: csmar      # 主数据源
@@ -429,6 +467,23 @@ workflow:
 
 ## 更新日志
 
+### v2.3.0 (2026-08-14)
+
+**新增功能**
+- 双层 LLM 架构（quick/deep 双模型）：分析师/辩论者/交易员用快速模型，研究经理/组合经理用强模型，未配置自动回退单模型
+- 结构化 LLM 决策输出：研究计划/交易提案/组合决策走 Pydantic Schema + JSON mode 校验（`src/agents/schemas.py`），失败自动回退正则解析
+- 反幻觉数据快照：交易员与组合经理 prompt 注入确定性行情快照（OHLCV/MA/MACD/KDJ/RSI/BOLL），禁止模型编造行情
+- 投资评级扩展为 7 档（新增 增持、强烈卖出）
+- 新闻分析报告渲染：结构化新闻自动生成中文 Markdown 报告
+
+**优化改进**
+- 决策智能体输出统一 Markdown 渲染（render_research_plan / render_trader_proposal / render_pm_decision）
+- 默认存储从 sqlite 切换为 DuckDB
+
+**问题修复**
+- 修复估值脚本写入 schema 不匹配问题（`pull_valuation.py` 按目标表列子集写入）
+- 修复股票名称匹配引用不存在的 `symbol` 列（改为 `code`）
+
 ### v2.2.0 (2026-07-28)
 
 **新增功能**
@@ -479,4 +534,4 @@ workflow:
 
 ---
 
-**最后更新**: 2026-07-28
+**最后更新**: 2026-08-14

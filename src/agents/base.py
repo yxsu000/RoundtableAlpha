@@ -17,23 +17,28 @@ class AgentResult:
 
     Attributes:
         agent_name: 智能体名称
-        content: 输出内容
+        content: 输出内容（渲染后的文本，向后兼容）
         confidence: 置信度 (0.0 - 1.0)
         metadata: 额外元数据
+        structured: 结构化输出数据（Pydantic model 实例，可选）
     """
     agent_name: str
     content: str
     confidence: float = 0.0
     metadata: Dict[str, Any] = field(default_factory=dict)
+    structured: Optional[Any] = None
 
     def to_dict(self) -> Dict[str, Any]:
         """转换为字典"""
-        return {
+        result = {
             "agent_name": self.agent_name,
             "content": self.content,
             "confidence": self.confidence,
             "metadata": self.metadata
         }
+        if self.structured is not None:
+            result["structured"] = self.structured.model_dump() if hasattr(self.structured, 'model_dump') else str(self.structured)
+        return result
 
 
 class BaseAgent(ABC):
@@ -46,13 +51,15 @@ class BaseAgent(ABC):
         name: 智能体名称
         llm: LLM客户端
         memory: 记忆系统（可选）
+        adapter: 数据适配器（可选，用于获取确定性数据）
     """
 
     def __init__(
         self,
         name: str,
         llm_client,
-        memory=None
+        memory=None,
+        adapter=None
     ):
         """
         初始化智能体
@@ -61,10 +68,12 @@ class BaseAgent(ABC):
             name: 智能体名称
             llm_client: LLM客户端实例
             memory: 记忆系统实例（可选）
+            adapter: 数据适配器实例（可选，用于防幻觉数据注入）
         """
         self.name = name
         self.llm = llm_client
         self.memory = memory
+        self.adapter = adapter
 
     @abstractmethod
     def execute(self, state: Dict[str, Any]) -> AgentResult:

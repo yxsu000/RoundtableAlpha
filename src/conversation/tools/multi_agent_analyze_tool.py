@@ -39,20 +39,23 @@ class MultiAgentAnalyzeTool(BaseTool):
         search_tool=None,
         config: WorkflowConfig = None,
         show_progress: bool = True,
-        verbose: bool = True
+        verbose: bool = True,
+        deep_llm=None
     ):
         """
         初始化工具
 
         Args:
-            llm_client: LLM客户端
+            llm_client: LLM客户端（quick_llm，用于分析师和辩论者）
             adapter: 数据适配器
             search_tool: 联网搜索工具（用于新闻分析）
             config: 工作流配置
             show_progress: 是否显示进度条
             verbose: 进度条是否显示详细信息
+            deep_llm: 深度模型客户端（用于研究经理和投资组合经理）
         """
         self.llm = llm_client
+        self.deep_llm = deep_llm
         self.adapter = adapter
         self.search_tool = search_tool
         self.config = config or WorkflowConfig()
@@ -131,7 +134,8 @@ class MultiAgentAnalyzeTool(BaseTool):
         """获取或创建工作流实例（延迟初始化）"""
         if self._workflow is None:
             self._workflow = AnalysisWorkflow(
-                llm_client=self.llm,
+                quick_llm=self.llm,
+                deep_llm=self.deep_llm,
                 config=self.config,
                 adapter=self.adapter,
                 search_tool=self.search_tool

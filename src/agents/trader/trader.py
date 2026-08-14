@@ -7,10 +7,15 @@
 2. 确定仓位和时机
 3. 设置止损止盈
 4. 利用历史经验优化决策
+
+改进（参考 TradingAgents）：
+- 结构化输出：优先使用 Pydantic schema + JSON mode，失败时 fallback 到正则解析
+- 防幻觉注入：注入确定性市场数据快照，防止编造价格
 """
 
 from typing import Dict, Any, Optional
 from src.agents.base import BaseAgent, AgentResult
+from src.agents.schemas import TraderProposal, render_trader_proposal
 from src.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -36,6 +41,11 @@ class Trader(BaseAgent):
 - 评估不确定因素
 - 设定风险预案
 
+**重要规则**：
+- 所有价格引用必须基于"确定性市场数据快照"中的数值
+- 如果分析师报告中的价格与快照冲突，以快照为准
+- 不得编造未在快照中出现的价格或点位
+
 **输出要求**：
 必须在回复末尾明确给出：
 ```
@@ -44,15 +54,16 @@ FINAL TRANSACTION PROPOSAL: **BUY/HOLD/SELL**
 
 请基于分析师报告和辩论结果，给出具体可执行的交易决策。用中文输出。"""
 
-    def __init__(self, llm_client, memory=None):
+    def __init__(self, llm_client, memory=None, adapter=None):
         """
         初始化交易员
 
         Args:
             llm_client: LLM客户端
             memory: 记忆系统（可选）
+            adapter: 数据适配器（可选，用于防幻觉快照）
         """
-        super().__init__(name="Trader", llm_client=llm_client, memory=memory)
+        super().__init__(name="Trader", llm_client=llm_client, memory=memory, adapter=adapter)
 
     @property
     def system_prompt(self) -> str:
@@ -91,16 +102,54 @@ FINAL TRANSACTION PROPOSAL: **BUY/HOLD/SELL**
                 if e.get("reflection")
             ])
 
+        # 构建确定性快照（防幻觉）
+        snapshot = ""
+        if self.adapter:
+            from src.agents.utils.analyst_tools import build_verified_snapshot
+            snapshot = build_verified_snapshot(
+                self.adapter, stock_code,
+                end_date=state.get("analysis_date")
+            )
+
         # 构建prompt
         prompt = self._build_prompt(
             stock_code=stock_code,
             stock_name=stock_name,
             reports=reports,
             investment_plan=investment_plan,
-            past_lessons=past_lessons
+            past_lessons=past_lessons,
+            snapshot=snapshot
         )
 
-        # 调用LLM
+        # 优先尝试结构化输出（参考 TradingAgents 的 invoke_structured_or_freetext）
+        structured_result = self.llm.chat_with_system_structured(
+            system_prompt=self.SYSTEM_PROMPT,
+            user_message=prompt,
+            schema=TraderProposal
+        )
+
+        if structured_result is not None:
+            # 结构化输出成功
+            content = render_trader_proposal(structured_result)
+            action_map = {"买入": "buy", "持有": "hold", "卖出": "sell"}
+            action = action_map.get(structured_result.action.value, "hold")
+
+            logger.info(f"Trader 结构化输出成功: action={action}, confidence={structured_result.confidence:.2f}")
+
+            return AgentResult(
+                agent_name="Trader",
+                content=content,
+                confidence=structured_result.confidence,
+                metadata={
+                    "decision": action,
+                    "stock_code": stock_code,
+                    "structured": True
+                },
+                structured=structured_result
+            )
+
+        # Fallback: 自由文本 + 正则解析（原有逻辑）
+        logger.info("Trader 结构化输出失败，fallback 到自由文本模式")
         content = self.llm.chat_with_system(
             system_prompt=self.SYSTEM_PROMPT,
             user_message=prompt
@@ -115,7 +164,8 @@ FINAL TRANSACTION PROPOSAL: **BUY/HOLD/SELL**
             confidence=decision.get("confidence", 0.7),
             metadata={
                 "decision": decision.get("action", "hold"),
-                "stock_code": stock_code
+                "stock_code": stock_code,
+                "structured": False
             }
         )
 
@@ -125,14 +175,20 @@ FINAL TRANSACTION PROPOSAL: **BUY/HOLD/SELL**
         stock_name: str,
         reports: str,
         investment_plan: str,
-        past_lessons: str
+        past_lessons: str,
+        snapshot: str = ""
     ) -> str:
         """构建交易决策prompt"""
         prompt_parts = [
             f"## 股票信息\n股票代码: {stock_code}\n股票名称: {stock_name}",
-            "\n## 分析师报告摘要\n",
-            reports,
         ]
+
+        # 注入确定性快照（防幻觉，放在最前面让 LLM 先看到真实数据）
+        if snapshot:
+            prompt_parts.append(f"\n{snapshot}")
+
+        prompt_parts.append("\n## 分析师报告摘要\n")
+        prompt_parts.append(reports)
 
         if investment_plan:
             prompt_parts.append("\n## 投资计划（来自研究员辩论）\n")
@@ -149,8 +205,8 @@ FINAL TRANSACTION PROPOSAL: **BUY/HOLD/SELL**
 请基于以上分析，制定具体的交易决策：
 1. 交易方向（买入/卖出/持有）
 2. 建议仓位范围
-3. 入场条件
-4. 止损止盈设置
+3. 入场条件（必须引用确定性快照中的具体价格）
+4. 止损止盈设置（必须引用确定性快照中的具体价格）
 5. 主要风险提示
 
 末尾必须明确给出：FINAL TRANSACTION PROPOSAL: **BUY/HOLD/SELL**
@@ -188,7 +244,7 @@ FINAL TRANSACTION PROPOSAL: **BUY/HOLD/SELL**
         return combined[:1200]
 
     def _parse_decision(self, content: str) -> Dict[str, Any]:
-        """解析交易决策"""
+        """解析交易决策（fallback 用，保留原有逻辑）"""
         content_lower = content.lower()
 
         # 检测决策类型

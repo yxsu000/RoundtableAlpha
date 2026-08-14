@@ -7,10 +7,16 @@
 2. 资产配置建议
 3. 组合风险管理
 4. 利用历史经验优化决策
+
+改进（参考 TradingAgents）：
+- 结构化输出：优先使用 Pydantic schema + JSON mode，失败时 fallback 到正则解析
+- 防幻觉注入：注入确定性市场数据快照，防止编造价格
+- 使用 deep_llm（关键决策角色）
 """
 
 from typing import Dict, Any, Optional
 from src.agents.base import BaseAgent, AgentResult
+from src.agents.schemas import PortfolioDecision, PortfolioRating, render_pm_decision
 from src.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -31,17 +37,24 @@ class PortfolioManager(BaseAgent):
 3. **组合视角**：考虑投资组合整体配置
 4. **明确执行**：给出可操作的执行方案
 
-**五档评级体系**：
+**七档评级体系**：
 | 评级 | 含义 | 建议仓位 | 风险特征 |
 |------|------|----------|----------|
 | 强烈买入 | 高确定性机会 | 80-100% | 风险可控，收益预期高 |
 | 买入 | 看好后市 | 50-80% | 风险适中，收益可期 |
-| 持有 | 观望等待 | 30-50% | 不确定性较高 |
-| 减持 | 风险大于机会 | 10-30% | 下行风险较大 |
+| 增持 | 偏看好 | 40-60% | 风险偏低 |
+| 持有 | 观望等待 | 20-40% | 不确定性较高 |
+| 减持 | 风险大于机会 | 10-20% | 下行风险较大 |
 | 卖出 | 看空后市 | 0-10% | 明显下行趋势 |
+| 强烈卖出 | 高确定性风险 | 0% | 重大利空，立即离场 |
+
+**重要规则**：
+- 所有价格引用必须基于"确定性市场数据快照"中的数值
+- 如果分析师报告中的价格与快照冲突，以快照为准
+- 不得编造未在快照中出现的价格或点位
 
 **输出要求**：
-1. 明确的评级（五档之一）
+1. 明确的评级（七档之一）
 2. 具体的仓位建议
 3. 入场/出场策略
 4. 止损止盈设置
@@ -49,15 +62,16 @@ class PortfolioManager(BaseAgent):
 
 请用中文输出你的分析和最终决策。"""
 
-    def __init__(self, llm_client, memory=None):
+    def __init__(self, llm_client, memory=None, adapter=None):
         """
         初始化投资组合经理
 
         Args:
-            llm_client: LLM客户端
+            llm_client: LLM客户端（应使用 deep_llm）
             memory: 记忆系统（可选）
+            adapter: 数据适配器（可选，用于防幻觉快照）
         """
-        super().__init__(name="PortfolioManager", llm_client=llm_client, memory=memory)
+        super().__init__(name="PortfolioManager", llm_client=llm_client, memory=memory, adapter=adapter)
 
     @property
     def system_prompt(self) -> str:
@@ -105,6 +119,15 @@ class PortfolioManager(BaseAgent):
                 if e.get("reflection")
             ])
 
+        # 构建确定性快照（防幻觉）
+        snapshot = ""
+        if self.adapter:
+            from src.agents.utils.analyst_tools import build_verified_snapshot
+            snapshot = build_verified_snapshot(
+                self.adapter, stock_code,
+                end_date=state.get("analysis_date")
+            )
+
         # 构建prompt
         prompt = self._build_prompt(
             stock_code=stock_code,
@@ -113,10 +136,43 @@ class PortfolioManager(BaseAgent):
             investment_plan=investment_plan,
             trade_decision=trade_decision,
             risk_decision=risk_decision,
-            past_lessons=past_lessons
+            past_lessons=past_lessons,
+            snapshot=snapshot
         )
 
-        # 调用LLM
+        # 优先尝试结构化输出
+        structured_result = self.llm.chat_with_system_structured(
+            system_prompt=self.SYSTEM_PROMPT,
+            user_message=prompt,
+            schema=PortfolioDecision
+        )
+
+        if structured_result is not None:
+            # 结构化输出成功
+            content = render_pm_decision(structured_result)
+            action = self._rating_to_action(structured_result.rating)
+
+            logger.info(
+                f"PortfolioManager 结构化输出成功: rating={structured_result.rating.value}, "
+                f"position={structured_result.position_pct:.0f}%, confidence={structured_result.confidence:.2f}"
+            )
+
+            return AgentResult(
+                agent_name="PortfolioManager",
+                content=content,
+                confidence=structured_result.confidence,
+                metadata={
+                    "rating": structured_result.rating.value,
+                    "decision": action,
+                    "position_pct": structured_result.position_pct,
+                    "stock_code": stock_code,
+                    "structured": True
+                },
+                structured=structured_result
+            )
+
+        # Fallback: 自由文本 + 正则解析
+        logger.info("PortfolioManager 结构化输出失败，fallback 到自由文本模式")
         content = self.llm.chat_with_system(
             system_prompt=self.SYSTEM_PROMPT,
             user_message=prompt
@@ -132,9 +188,20 @@ class PortfolioManager(BaseAgent):
             metadata={
                 "rating": decision.get("rating", "持有"),
                 "decision": decision.get("action", "hold"),
-                "stock_code": stock_code
+                "stock_code": stock_code,
+                "structured": False
             }
         )
+
+    def _rating_to_action(self, rating: PortfolioRating) -> str:
+        """将评级映射为 action"""
+        buy_ratings = {PortfolioRating.STRONG_BUY, PortfolioRating.BUY, PortfolioRating.OVERWEIGHT}
+        sell_ratings = {PortfolioRating.SELL, PortfolioRating.STRONG_SELL, PortfolioRating.UNDERWEIGHT}
+        if rating in buy_ratings:
+            return "buy"
+        elif rating in sell_ratings:
+            return "sell"
+        return "hold"
 
     def _build_prompt(
         self,
@@ -144,14 +211,20 @@ class PortfolioManager(BaseAgent):
         investment_plan: str,
         trade_decision: str,
         risk_decision: str,
-        past_lessons: str
+        past_lessons: str,
+        snapshot: str = ""
     ) -> str:
         """构建决策prompt"""
         prompt_parts = [
             f"## 股票信息\n股票代码: {stock_code}\n股票名称: {stock_name}",
-            "\n## 分析师报告摘要\n",
-            reports,
         ]
+
+        # 注入确定性快照（防幻觉）
+        if snapshot:
+            prompt_parts.append(f"\n{snapshot}")
+
+        prompt_parts.append("\n## 分析师报告摘要\n")
+        prompt_parts.append(reports)
 
         if investment_plan:
             prompt_parts.append("\n## 投资计划（研究员辩论结果）\n")
@@ -174,10 +247,10 @@ class PortfolioManager(BaseAgent):
 ---
 
 请综合以上所有分析，做出你的最终投资决策：
-1. **评级**：五档评级（强烈买入/买入/持有/减持/卖出）
-2. **仓位建议**：建议仓位范围
-3. **执行策略**：入场条件、分批建仓计划
-4. **止损止盈**：具体价位设置
+1. **评级**：七档评级（强烈买入/买入/增持/持有/减持/卖出/强烈卖出）
+2. **仓位建议**：建议仓位百分比（0-100）
+3. **执行策略**：入场条件、分批建仓计划（引用确定性快照中的价格）
+4. **止损止盈**：具体价位设置（引用确定性快照中的价格）
 5. **风险提示**：主要风险因素
 """)
 
@@ -214,18 +287,17 @@ class PortfolioManager(BaseAgent):
         return combined[:1500]
 
     def _parse_decision(self, content: str) -> Dict[str, Any]:
-        """解析最终决策"""
+        """解析最终决策（fallback 用，保留原有逻辑）"""
         import re
 
         rating = None
         action = None
         confidence = 0.6
 
-        # 优先从结构化声明中提取评级（如 "评级：卖出"、"评级：**买入**"、"投资建议：卖出 (Sell)"）
+        # 优先从结构化声明中提取评级
         rating_pattern = r'(?:评级|投资决策|投资建议)[：:\s]*\*{0,2}(强烈买入|买入|增持|持有|减持|卖出|强烈卖出)'
         matches = re.findall(rating_pattern, content)
         if matches:
-            # 取最后一个匹配（结论通常在文末）
             rating = matches[-1]
 
         # 如果没有结构化声明，在文末500字符中做子串匹配

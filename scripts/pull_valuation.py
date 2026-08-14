@@ -87,8 +87,8 @@ def main():
 
     print(f"✓ 获取到 {len(spot_df)} 只股票估值数据")
 
-    # 准备写入列
-    valuation_df = spot_df.copy()
+    # 准备写入列（只保留表中存在的列）
+    valuation_df = spot_df[["code", "pe", "pb"]].copy()
     valuation_df["trade_date"] = trade_date
     valuation_df["source"] = "tencent"
 

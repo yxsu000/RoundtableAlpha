@@ -84,8 +84,8 @@ class Config:
                 },
             },
             "storage": {
-                "type": "sqlite",
-                "sqlite": {"path": "./data/stock_analysis.db"},
+                "type": "duckdb",
+                "duckdb": {"path": "./data/warehouse/stock.duckdb"},
             },
             "logging": {
                 "level": "INFO",
@@ -94,6 +94,29 @@ class Config:
 
     def _load_env(self):
         """加载环境变量覆盖配置"""
+        # 双层 LLM 环境变量（参考 TradingAgents 的 quick_think/deep_think 模式）
+        # Quick LLM
+        if os.getenv("LLM_QUICK_MODEL"):
+            self._config.setdefault("llm", {}).setdefault("quick", {})
+            self._config["llm"]["quick"]["model"] = os.getenv("LLM_QUICK_MODEL")
+        if os.getenv("LLM_QUICK_BASE_URL"):
+            self._config.setdefault("llm", {}).setdefault("quick", {})
+            self._config["llm"]["quick"]["base_url"] = os.getenv("LLM_QUICK_BASE_URL")
+        if os.getenv("LLM_QUICK_API_KEY"):
+            self._config.setdefault("llm", {}).setdefault("quick", {})
+            self._config["llm"]["quick"]["api_key"] = os.getenv("LLM_QUICK_API_KEY")
+
+        # Deep LLM
+        if os.getenv("LLM_DEEP_MODEL"):
+            self._config.setdefault("llm", {}).setdefault("deep", {})
+            self._config["llm"]["deep"]["model"] = os.getenv("LLM_DEEP_MODEL")
+        if os.getenv("LLM_DEEP_BASE_URL"):
+            self._config.setdefault("llm", {}).setdefault("deep", {})
+            self._config["llm"]["deep"]["base_url"] = os.getenv("LLM_DEEP_BASE_URL")
+        if os.getenv("LLM_DEEP_API_KEY"):
+            self._config.setdefault("llm", {}).setdefault("deep", {})
+            self._config["llm"]["deep"]["api_key"] = os.getenv("LLM_DEEP_API_KEY")
+
         # OpenAI
         if os.getenv("OPENAI_API_KEY"):
             self._config.setdefault("llm", {}).setdefault("openai", {})

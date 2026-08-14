@@ -212,12 +212,12 @@ class StockResolver:
             # 尝试精确匹配
             match = stocks[stocks["name"] == name]
             if not match.empty:
-                return str(match.iloc[0]["symbol"])
+                return str(match.iloc[0]["code"])
 
             # 尝试模糊匹配
             match = stocks[stocks["name"].str.contains(name, na=False)]
             if not match.empty:
-                return str(match.iloc[0]["symbol"])
+                return str(match.iloc[0]["code"])
 
         except Exception as e:
             logger.warning(f"搜索股票失败: {e}")

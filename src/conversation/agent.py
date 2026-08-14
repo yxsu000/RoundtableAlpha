@@ -215,17 +215,20 @@ class StockAnalysisAgent:
         self,
         llm_client: BaseLLMClient,
         adapter: Any,
-        tools: Optional[List[BaseTool]] = None
+        tools: Optional[List[BaseTool]] = None,
+        deep_llm: Optional[BaseLLMClient] = None
     ):
         """
         初始化 Agent
 
         Args:
-            llm_client: LLM 客户端
+            llm_client: LLM 客户端（用作 quick_llm：意图识别、标准分析等）
             adapter: 数据适配器
             tools: 自定义工具列表（可选）
+            deep_llm: 深度模型客户端（可选，用于多智能体决策角色）
         """
         self.llm = llm_client
+        self.deep_llm = deep_llm
         self.adapter = adapter
 
         # 初始化上下文
@@ -287,7 +290,8 @@ class StockAnalysisAgent:
         self.registry.register(MultiAgentAnalyzeTool(
             llm_client=self.llm,
             adapter=self.adapter,
-            search_tool=search_tool if auto_search else None
+            search_tool=search_tool if auto_search else None,
+            deep_llm=self.deep_llm
         ))
         logger.info("多智能体分析工具已注册")
 

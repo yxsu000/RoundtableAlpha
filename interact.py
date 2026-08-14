@@ -36,13 +36,13 @@ print()
 print("正在初始化...")
 try:
     from src.data import get_data_source
-    from src.llm import create_llm_client
+    from src.llm import create_llm_pair
     from src.conversation import StockAnalysisAgent
     from src.analysis.stock import StockAnalyzer
 
     adapter = get_data_source()
-    llm = create_llm_client()
-    agent = StockAnalysisAgent(llm, adapter)
+    quick_llm, deep_llm = create_llm_pair()
+    agent = StockAnalysisAgent(quick_llm, adapter, deep_llm=deep_llm)
     analyzer = StockAnalyzer()
     print("初始化完成！")
     print()

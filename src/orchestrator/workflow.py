@@ -50,27 +50,50 @@ class AnalysisWorkflow:
     3. 交易员 → 制定交易计划
     4. 风险团队 → 风险评估辩论
     5. 投资组合经理 → 最终决策
+
+    双层 LLM 架构（参考 TradingAgents）：
+    - quick_llm: 分析师、辩论者、交易员、风控辩论（高频调用）
+    - deep_llm:  研究经理、投资组合经理（关键决策）
     """
 
     def __init__(
         self,
-        llm_client,
+        llm_client=None,
         config: WorkflowConfig = None,
         memory_dir: str = "./data/memory",
         adapter = None,
-        search_tool = None
+        search_tool = None,
+        quick_llm = None,
+        deep_llm = None
     ):
         """
         初始化工作流
 
         Args:
-            llm_client: LLM客户端
+            llm_client: LLM客户端（向后兼容，若提供则 quick/deep 均使用此客户端）
             config: 工作流配置
             memory_dir: 记忆存储目录
             adapter: 数据适配器（用于分析师获取数据）
             search_tool: 搜索工具（用于新闻分析）
+            quick_llm: 快速模型客户端（分析师、辩论者、交易员）
+            deep_llm: 深度模型客户端（研究经理、投资组合经理）
         """
-        self.llm = llm_client
+        # 双层 LLM 分配：优先使用显式传入的 quick/deep，否则 fallback 到 llm_client
+        if quick_llm and deep_llm:
+            self.quick_llm = quick_llm
+            self.deep_llm = deep_llm
+        elif llm_client:
+            # 向后兼容：单一 LLM 同时作为 quick 和 deep
+            self.quick_llm = llm_client
+            self.deep_llm = llm_client
+        else:
+            # 自动创建双层 LLM
+            from src.llm import create_llm_pair
+            self.quick_llm, self.deep_llm = create_llm_pair()
+
+        # 保留 self.llm 向后兼容（指向 quick_llm）
+        self.llm = self.quick_llm
+
         self.config = config or WorkflowConfig()
         self.adapter = adapter
         self.search_tool = search_tool
@@ -88,24 +111,24 @@ class AnalysisWorkflow:
                 "portfolio": ExperienceMemory("portfolio", os.path.join(memory_dir, "portfolio_memory.json")),
             }
 
-        # 初始化分析师团队（需要adapter）
+        # 初始化分析师团队（quick_llm + adapter）
         if adapter:
-            self.analyst_team = AnalystTeam(llm_client, adapter, search_tool, self.memories)
+            self.analyst_team = AnalystTeam(self.quick_llm, adapter, search_tool, self.memories)
         else:
             self.analyst_team = None
             logger.warning("未提供adapter，分析师团队功能将不可用")
 
-        # 初始化研究员团队
+        # 初始化研究员团队（quick_llm 用于辩论者，deep_llm 用于研究经理）
         self.bull_researcher = BullResearcher(
-            llm_client=llm_client,
+            llm_client=self.quick_llm,
             memory=self.memories.get("bull")
         )
         self.bear_researcher = BearResearcher(
-            llm_client=llm_client,
+            llm_client=self.quick_llm,
             memory=self.memories.get("bear")
         )
         self.research_manager = ResearchManager(
-            llm_client=llm_client,
+            llm_client=self.deep_llm,
             memory=self.memories.get("portfolio")
         )
         self.debate_coordinator = DebateCoordinator(
@@ -115,18 +138,19 @@ class AnalysisWorkflow:
             max_rounds=self.config.max_debate_rounds
         )
 
-        # 初始化交易员
+        # 初始化交易员（quick_llm + adapter 用于防幻觉快照）
         self.trader = Trader(
-            llm_client=llm_client,
-            memory=self.memories.get("trader")
+            llm_client=self.quick_llm,
+            memory=self.memories.get("trader"),
+            adapter=adapter
         )
 
-        # 初始化风险团队
-        self.aggressive_analyst = AggressiveAnalyst(llm_client=llm_client)
-        self.conservative_analyst = ConservativeAnalyst(llm_client=llm_client)
-        self.neutral_analyst = NeutralAnalyst(llm_client=llm_client)
+        # 初始化风险团队（quick_llm）
+        self.aggressive_analyst = AggressiveAnalyst(llm_client=self.quick_llm)
+        self.conservative_analyst = ConservativeAnalyst(llm_client=self.quick_llm)
+        self.neutral_analyst = NeutralAnalyst(llm_client=self.quick_llm)
         self.risk_manager = RiskManager(
-            llm_client=llm_client,
+            llm_client=self.quick_llm,
             memory=self.memories.get("portfolio")
         )
         self.risk_coordinator = RiskDebateCoordinator(
@@ -137,15 +161,16 @@ class AnalysisWorkflow:
             max_rounds=self.config.max_risk_rounds
         )
 
-        # 初始化投资组合经理
+        # 初始化投资组合经理（deep_llm + adapter 用于防幻觉快照）
         self.portfolio_manager = PortfolioManager(
-            llm_client=llm_client,
-            memory=self.memories.get("portfolio")
+            llm_client=self.deep_llm,
+            memory=self.memories.get("portfolio"),
+            adapter=adapter
         )
 
         # 反思系统
         if self.config.enable_reflection:
-            self.reflection = ReflectionSystem(llm_client, self.memories)
+            self.reflection = ReflectionSystem(self.deep_llm, self.memories)
         else:
             self.reflection = None
 
@@ -466,23 +491,31 @@ def create_workflow(
     config: WorkflowConfig = None,
     memory_dir: str = "./data/memory",
     adapter=None,
-    search_tool=None
+    search_tool=None,
+    quick_llm=None,
+    deep_llm=None
 ) -> AnalysisWorkflow:
     """
     创建分析工作流实例
 
     Args:
-        llm_client: LLM客户端，如果为None则自动创建
+        llm_client: LLM客户端（向后兼容，若提供则 quick/deep 均使用此客户端）
         config: 工作流配置
         memory_dir: 记忆存储目录
         adapter: 数据适配器（用于分析师获取数据）
         search_tool: 搜索工具（用于新闻分析）
+        quick_llm: 快速模型客户端（分析师、辩论者、交易员）
+        deep_llm: 深度模型客户端（研究经理、投资组合经理）
 
     Returns:
         AnalysisWorkflow实例
     """
-    if llm_client is None:
-        from src.llm import create_llm_client
-        llm_client = create_llm_client()
-
-    return AnalysisWorkflow(llm_client, config, memory_dir, adapter, search_tool)
+    return AnalysisWorkflow(
+        llm_client=llm_client,
+        config=config,
+        memory_dir=memory_dir,
+        adapter=adapter,
+        search_tool=search_tool,
+        quick_llm=quick_llm,
+        deep_llm=deep_llm
+    )

@@ -7,10 +7,15 @@
 2. 做出明确投资决策
 3. 制定详细投资计划
 4. 利用历史经验优化决策
+
+改进（参考 TradingAgents）：
+- 结构化输出：优先使用 Pydantic schema + JSON mode，失败时 fallback 到正则解析
+- 使用 deep_llm（关键决策角色）
 """
 
 from typing import Dict, Any, Optional
 from src.agents.base import BaseAgent, AgentResult
+from src.agents.schemas import ResearchPlan, render_research_plan
 from src.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -51,7 +56,7 @@ class ResearchManager(BaseAgent):
         初始化研究经理
 
         Args:
-            llm_client: LLM客户端
+            llm_client: LLM客户端（应使用 deep_llm）
             memory: 记忆系统（可选）
         """
         super().__init__(name="ResearchManager", llm_client=llm_client, memory=memory)
@@ -103,7 +108,39 @@ class ResearchManager(BaseAgent):
             past_lessons=past_lessons
         )
 
-        # 调用LLM
+        # 优先尝试结构化输出
+        structured_result = self.llm.chat_with_system_structured(
+            system_prompt=self.SYSTEM_PROMPT,
+            user_message=prompt,
+            schema=ResearchPlan
+        )
+
+        if structured_result is not None:
+            # 结构化输出成功
+            content = render_research_plan(structured_result)
+            action_map = {"买入": "buy", "持有": "hold", "卖出": "sell"}
+            action = action_map.get(structured_result.recommendation.value, "hold")
+
+            logger.info(
+                f"ResearchManager 结构化输出成功: recommendation={structured_result.recommendation.value}, "
+                f"confidence={structured_result.confidence:.2f}"
+            )
+
+            return AgentResult(
+                agent_name="ResearchManager",
+                content=content,
+                confidence=structured_result.confidence,
+                metadata={
+                    "decision": action,
+                    "stock_code": stock_code,
+                    "rounds": debate_state.get("round_count", 0),
+                    "structured": True
+                },
+                structured=structured_result
+            )
+
+        # Fallback: 自由文本 + 正则解析
+        logger.info("ResearchManager 结构化输出失败，fallback 到自由文本模式")
         content = self.llm.chat_with_system(
             system_prompt=self.SYSTEM_PROMPT,
             user_message=prompt
@@ -119,7 +156,8 @@ class ResearchManager(BaseAgent):
             metadata={
                 "decision": decision.get("action", "hold"),
                 "stock_code": stock_code,
-                "rounds": debate_state.get("round_count", 0)
+                "rounds": debate_state.get("round_count", 0),
+                "structured": False
             }
         )
 
@@ -184,14 +222,14 @@ class ResearchManager(BaseAgent):
         return combined[:1500]
 
     def _parse_decision(self, content: str) -> Dict[str, Any]:
-        """解析决策"""
+        """解析决策（fallback 用，保留原有逻辑）"""
         import re
         content_lower = content.lower()
 
         action = None
         confidence = 0.6
 
-        # 优先从结构化声明中提取（如 "投资建议：卖出 (Sell)"、"决策：买入"）
+        # 优先从结构化声明中提取
         decision_pattern = r'(?:投资建议|决策|建议|评级)[：:\s]*\*{0,2}(强烈买入|买入|增持|持有|减持|卖出|强烈卖出|buy|sell|hold)'
         matches = re.findall(decision_pattern, content, re.IGNORECASE)
         if matches:

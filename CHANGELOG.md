@@ -2,6 +2,62 @@
 
 ---
 
+## [v2.3.0] - 2026-08-14 双层LLM架构与结构化决策输出升级
+
+### 双层 LLM 架构（quick / deep）
+
+**背景**：系统统一使用单一 LLM，无法区分高频调用角色（分析师、辩论者）与关键决策角色（研究经理、投资组合经理）的成本与质量，限时任务（如选股过滤）易受慢模型拖累
+
+**改进方案**：
+- 新增 `create_llm_pair()`，同时构建 quick / deep 两个客户端
+- quick（快速/便宜模型）：分析师团队、多空辩论、交易员、风险团队
+- deep（强模型）：研究经理、投资组合经理、反思系统等关键决策角色
+- 配置支持 `llm.quick` / `llm.deep` 分组，环境变量 `LLM_QUICK_MODEL/BASE_URL/API_KEY`、`LLM_DEEP_MODEL/BASE_URL/API_KEY`
+- 未配置 quick/deep 时自动回退到单一 `llm` 配置（向后兼容），`create_workflow()` / 入口均可缺省使用
+
+**涉及文件**：
+- `src/llm/__init__.py`（新增 `create_llm_pair()`）
+- `src/orchestrator/workflow.py`（quick/deep 角色分配）
+- `config/config.yaml.example`、`src/config.py`、`interact.py`、`src/conversation/agent.py`、`src/conversation/tools/multi_agent_analyze_tool.py`
+
+### 结构化 LLM 输出
+
+**背景**：研究计划/交易提案/组合决策均为自由文本输出，靠正则解析，格式漂移时易误判
+
+**改进方案**：
+- 新增 `src/agents/schemas.py`：Pydantic 结构化输出 Schema（ResearchPlan / TraderProposal / PortfolioDecision），字段中文描述即 LLM 指令
+- `BaseLLMClient` 新增 `chat_with_system_structured()` 抽象，OpenAIClient 实现 JSON mode + Schema 校验，取消防火墙后输出 Markdown（`render_research_plan` / `render_trader_proposal` / `render_pm_decision`）
+- 三个决策智能体优先走结构化路径，失败时回退原有正则解析（双保险）
+
+### 反幻觉数据快照
+
+**背景**：LLM 可能捏造价格/指标数据，交易员与投资组合经理的决策缺乏确定性数据支撑
+
+**改进方案**：
+- 新增 `build_verified_snapshot()`（`src/agents/utils/analyst_tools.py`），从技术指标数据构建确定性行情快照（OHLCV、MA/MACD/KDJ/RSI/BOLL、趋势、支撑阻力位）
+- 快照注入交易员与投资组合经理的 prompt，并声明为行情唯一数据来源，禁止模型自行编造
+
+### 评级体系升级
+
+- 投资评级从 5 档扩展为 **7 档**：强烈买入 / 买入 / 增持 / 持有 / 减持 / 卖出 / 强烈卖出
+- 组合经理输出结构化 `PortfolioDecision`，`_rating_to_action()` 映射评级 → 买卖持有动作
+
+### 新闻分析报告渲染
+
+- 新增 `render_news_report()`：将结构化新闻 JSON（情绪、维度评分、关键事件、风险因素、催化剂）渲染为可读的中文 Markdown 报告
+- 新闻分析师报告直接输出渲染文本，原始 JSON 保留在 metadata 供解析/评分使用
+
+### Bug 修复
+
+- `scripts/pull_valuation.py`：估值写入仅保留目标表存在的列（`code, pe, pb`），修复 schema 不匹配导致的写入失败
+- `src/conversation/utils/stock_resolver.py`：股票名称精确/模糊匹配返回 `code` 列，修复引用不存在的 `symbol` 列
+
+### 其他改进
+
+- 默认存储从 sqlite 切换为 **DuckDB**（`./data/warehouse/stock.duckdb`）
+
+---
+
 ## [v2.2.0] - 2026-07-28 数据仓库与智能解析升级
 
 ### DuckDB 数据仓库
@@ -376,4 +432,4 @@ data/
 
 ---
 
-*最后更新：2026-07-28*
+*最后更新：2026-08-14*

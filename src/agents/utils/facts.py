@@ -67,6 +67,8 @@ _LABELS: Dict[str, Tuple[str, str]] = {
 }
 
 _TREND_MAP = {"up": "上升", "down": "下降", "sideways": "横盘", "unknown": "未知"}
+# volume_trend 用的是另一套枚举（VolumePriceAnalyzer.volume_trend）
+_VOLUME_TREND_MAP = {"increasing": "放量", "decreasing": "缩量", "stable": "平稳", "unknown": "未知"}
 _VWAP_POSITION_MAP = {"above": "上方", "below": "下方", "near": "附近"}
 _MONEY_FLOW_MAP = {"inflow": "流入", "outflow": "流出", "balanced": "平衡"}
 
@@ -149,7 +151,7 @@ def extract_flow_facts(money_flow_data: Dict[str, Any]) -> Dict[str, Any]:
         "vwap_window_days": _int(data.get("vwap_window_days")),
         "vwap_position": _mapped(data.get("vwap_position"), _VWAP_POSITION_MAP),
         "obv_trend": _mapped(data.get("obv_trend"), _TREND_MAP),
-        "volume_trend": _mapped(data.get("volume_trend"), _TREND_MAP),
+        "volume_trend": _mapped(data.get("volume_trend"), _VOLUME_TREND_MAP),
         "volume_price_relation": _mapped(data.get("volume_price_relation"), _TREND_MAP),
         "money_flow_status": _mapped(money_flow.get("status"), _MONEY_FLOW_MAP),
     }

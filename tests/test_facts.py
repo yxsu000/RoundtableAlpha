@@ -289,3 +289,15 @@ def test_final_report_shows_snapshot():
         "technical_report": {"content": "c", "facts": facts.extract_technical_facts(TECH)},
     }
     assert "| DIF | -71.9912 |" in tool._format_result(result, 1.0)
+
+
+@pytest.mark.parametrize("raw,zh", [
+    ("increasing", "放量"),
+    ("decreasing", "缩量"),
+    ("stable", "平稳"),
+    ("unknown", "未知"),
+])
+def test_volume_trend_mapping(raw, zh):
+    """成交量趋势是另一套枚举（increasing/decreasing/stable），不能漏映射"""
+    f = facts.extract_flow_facts({"volume_trend": raw, "money_flow": {}})
+    assert f["volume_trend"] == zh

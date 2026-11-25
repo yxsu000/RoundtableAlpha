@@ -17,6 +17,7 @@ from src.agents.utils.analyst_tools import (
     get_money_flow_data,
     build_stock_context,
 )
+from src.agents.utils.facts import extract_flow_facts, render_facts
 from src.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -126,10 +127,13 @@ class SentimentAnalyst(BaseAgent):
             # 2. 获取市场统计（用于情绪判断）
             market_stats = self._get_market_stats(state.get("analysis_date"))
 
-            # 3. 构建分析prompt
-            prompt = self._build_analysis_prompt(money_flow_data, market_stats)
+            # 3. 确定性数值（程序计算，prompt 与 metadata 共用同一份）
+            fact_data = extract_flow_facts(money_flow_data)
 
-            # 4. 获取历史经验
+            # 4. 构建分析prompt
+            prompt = self._build_analysis_prompt(money_flow_data, market_stats, fact_data)
+
+            # 5. 获取历史经验
             past_lessons = ""
             if self.memory:
                 situation = self._build_situation(money_flow_data)
@@ -138,16 +142,16 @@ class SentimentAnalyst(BaseAgent):
             if past_lessons:
                 prompt += f"\n\n## 历史经验参考\n{past_lessons}"
 
-            # 5. 调用LLM分析
+            # 6. 调用LLM分析
             analysis_content = self.llm.chat_with_system(
                 system_prompt=self.SYSTEM_PROMPT,
                 user_message=prompt
             )
 
-            # 6. 计算情绪评分
+            # 7. 计算情绪评分
             score = self._calculate_score(money_flow_data, market_stats)
 
-            # 7. 提取关键信号
+            # 8. 提取关键信号
             signals = self._extract_signals(money_flow_data)
 
             return AgentResult(
@@ -158,6 +162,7 @@ class SentimentAnalyst(BaseAgent):
                     "stock_code": stock_code,
                     "score": score,
                     "signals": signals,
+                    "facts": fact_data,
                     "volume_trend": money_flow_data.get("volume_trend"),
                     "obv_trend": money_flow_data.get("obv_trend"),
                     "volume_price_relation": money_flow_data.get("volume_price_relation"),
@@ -185,50 +190,39 @@ class SentimentAnalyst(BaseAgent):
     def _build_analysis_prompt(
         self,
         money_flow_data: Dict,
-        market_stats: Dict
+        market_stats: Dict,
+        fact_data: Dict
     ) -> str:
-        """构建分析prompt"""
+        """构建分析prompt
+
+        VWAP/量价/资金状态等数值一律由 render_facts 输出（含"价格相对VWAP"的中文方向
+        与计算窗口），不再把英文 above/below 直接塞给模型——上一轮 300308 的
+        "价格跌破 VWAP 482.56" 就是从一个没有价格、只有英文方向的 prompt 里编出来的。
+        """
         code = money_flow_data.get("code", "")
+        money_flow = money_flow_data.get("money_flow", {})
+        turnover = money_flow_data.get("turnover", {})
 
         prompt = f"""请分析以下股票的资金面和情绪面：
 
 ## 股票代码
 {code}
 
-## 资金流向数据
+## 确定性指标数据（程序计算）
+{render_facts(fact_data)}
 
-### 成交量分析
-- 成交量趋势：{money_flow_data.get('volume_trend', 'unknown')}
+### 成交量明细
 - 量比（与均量比）：{money_flow_data.get('volume_ma_ratio', 'N/A')}
 - 最新成交量：{money_flow_data.get('latest_volume', 'N/A')}
 - 最新成交额：{money_flow_data.get('latest_amount', 'N/A')}
-
-### OBV分析
-- OBV趋势：{money_flow_data.get('obv_trend', 'unknown')}
-
-### VWAP分析
-- VWAP价格：{money_flow_data.get('vwap', 'N/A')}
-- 当前价格相对VWAP：{money_flow_data.get('vwap_position', 'N/A')}
-
-### 量价关系
-- 量价关系：{money_flow_data.get('volume_price_relation', 'unknown')}
-
-### 换手率分析
 """
 
-        turnover = money_flow_data.get("turnover", {})
         if turnover:
             prompt += f"- 最新换手率：{turnover.get('latest_turnover', 'N/A')}%\n"
             prompt += f"- 换手率评估：{turnover.get('turnover_level', 'N/A')}\n"
 
-        money_flow = money_flow_data.get("money_flow", {})
-        if money_flow:
-            prompt += f"""
-### 资金流向
-- 资金状态：{money_flow.get('status', 'unknown')}
-- 资金描述：{money_flow.get('description', '')}
-- 资金流量比率：{money_flow.get('money_ratio', 'N/A')}
-"""
+        if money_flow.get("description"):
+            prompt += f"- 资金说明：{money_flow.get('description')}\n"
 
         # 量价信号
         signals = money_flow_data.get("signals", [])

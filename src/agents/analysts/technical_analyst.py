@@ -18,6 +18,7 @@ from src.agents.utils.analyst_tools import (
     get_technical_indicators,
     build_stock_context,
 )
+from src.agents.utils.facts import extract_technical_facts, render_facts
 from src.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -59,8 +60,8 @@ class TechnicalAnalyst(BaseAgent):
 
 【数值引用规则（必须遵守）】
 - 所有指标数值必须**原样引用**下方数据中的数字，禁止自行计算、估算或改写。
-- 引用 MACD 时同时给出 DIF、DEA 与柱值，并以 "DIF 与 DEA 的大小关系" 判断金叉/死叉，
-  不要只凭趋势方向下结论。
+- 信号名称以数据中的"MACD信号"字段为准（金叉/死叉/多头运行/空头运行/中性/数据不足），
+  不要自行改称或推断穿越。
 - 若某项数据为 NaN 或缺失，直接写"数据不足"，不要用推测值填充。
 
 分析要点：
@@ -134,16 +135,19 @@ class TechnicalAnalyst(BaseAgent):
             # 2. 获取K线形态
             patterns = self._analyze_patterns(stock_code, state.get("analysis_date"))
 
-            # 3. 构建分析prompt
-            prompt = self._build_analysis_prompt(tech_data, patterns)
+            # 3. 确定性数值（程序计算，prompt 与 metadata 共用同一份）
+            fact_data = extract_technical_facts(tech_data)
 
-            # 4. 获取历史经验
+            # 4. 构建分析prompt
+            prompt = self._build_analysis_prompt(tech_data, patterns, fact_data)
+
+            # 5. 获取历史经验
             past_lessons = ""
             if self.memory:
                 situation = self._build_situation(tech_data)
                 past_lessons = self.get_past_experiences(situation, n=2)
 
-            # 5. 调用LLM分析
+            # 6. 调用LLM分析
             if past_lessons:
                 prompt += f"\n\n## 历史经验参考\n{past_lessons}"
 
@@ -152,10 +156,10 @@ class TechnicalAnalyst(BaseAgent):
                 user_message=prompt
             )
 
-            # 6. 计算技术评分
+            # 7. 计算技术评分
             score = self._calculate_score(tech_data, patterns)
 
-            # 7. 提取关键信号
+            # 8. 提取关键信号
             signals = self._extract_signals(tech_data, patterns)
 
             return AgentResult(
@@ -166,6 +170,7 @@ class TechnicalAnalyst(BaseAgent):
                     "stock_code": stock_code,
                     "score": score,
                     "signals": signals,
+                    "facts": fact_data,
                     "trend": tech_data.get("trend", {}),
                     "levels": tech_data.get("levels", {}),
                 }
@@ -210,92 +215,32 @@ class TechnicalAnalyst(BaseAgent):
             logger.warning(f"K线形态分析失败: {e}")
             return {"patterns": [], "summary": f"形态分析失败: {str(e)}"}
 
-    def _build_analysis_prompt(self, tech_data: Dict, patterns: Dict) -> str:
-        """构建分析prompt"""
+    def _build_analysis_prompt(
+        self,
+        tech_data: Dict,
+        patterns: Dict,
+        fact_data: Dict
+    ) -> str:
+        """构建分析prompt
+
+        指标数值一律通过 render_facts 输出，与写入 metadata 的 facts 逐字一致；
+        不再手写指标段落（手写版本容易与 facts 口径漂移）。
+        """
         code = tech_data.get("code", "")
         name = tech_data.get("name", "")
-        price = tech_data.get("price", {})
-        indicators = tech_data.get("indicators", {})
         trend = tech_data.get("trend", {})
-        levels = tech_data.get("levels", {})
 
-        prompt = f"""请分析以下股票的技术面：
+        return f"""请分析以下股票的技术面：
 
 ## 股票信息
 - 代码：{code}
 - 名称：{name}
-- 当前价格：{price.get('close', 'N/A')}
-- 涨跌幅：{price.get('pct_change', 'N/A')}%
-- 成交量：{price.get('volume', 'N/A')}
-- 成交额：{price.get('amount', 'N/A')}
 
-## 趋势分析
-- 短期趋势：{trend.get('short', 'unknown')}
-- 中期趋势：{trend.get('medium', 'unknown')}
-- 长期趋势：{trend.get('long', 'unknown')}
-- 趋势强度：{trend.get('strength', 50)}分
-- 趋势描述：{trend.get('description', '')}
+## 确定性指标数据（程序计算）
+{render_facts(fact_data)}
 
-## 技术指标
-"""
-
-        # MA
-        if "ma" in indicators:
-            ma = indicators["ma"]
-            prompt += f"""
-### 均线系统
-- MA5：{ma.get('ma5', 'N/A')}
-- MA10：{ma.get('ma10', 'N/A')}
-- MA20：{ma.get('ma20', 'N/A')}
-- MA60：{ma.get('ma60', 'N/A')}
-"""
-
-        # MACD
-        if "macd" in indicators:
-            macd = indicators["macd"]
-            prompt += f"""
-### MACD
-- DIF：{macd.get('dif', 'N/A')}
-- DEA：{macd.get('dea', 'N/A')}
-- MACD：{macd.get('macd', 'N/A')}
-- 信号：{macd.get('signal', 'N/A')}
-"""
-
-        # KDJ
-        if "kdj" in indicators:
-            kdj = indicators["kdj"]
-            prompt += f"""
-### KDJ
-- K值：{kdj.get('k', 'N/A')}
-- D值：{kdj.get('d', 'N/A')}
-- J值：{kdj.get('j', 'N/A')}
-- 状态：{kdj.get('status', 'N/A')}
-"""
-
-        # RSI
-        if "rsi" in indicators:
-            rsi = indicators["rsi"]
-            prompt += f"""
-### RSI
-- RSI值：{rsi.get('value', 'N/A')}
-- 状态：{rsi.get('status', 'N/A')}
-"""
-
-        # 布林带
-        if "boll" in indicators:
-            boll = indicators["boll"]
-            prompt += f"""
-### 布林带
-- 上轨：{boll.get('upper', 'N/A')}
-- 中轨：{boll.get('mid', 'N/A')}
-- 下轨：{boll.get('lower', 'N/A')}
-- 价格位置：{boll.get('position', 'N/A')}
-"""
-
-        prompt += f"""
-## 支撑压力位
-- 支撑位：{levels.get('support', 'N/A')}
-- 压力位：{levels.get('resistance', 'N/A')}
+## 趋势描述
+{trend.get('description', '数据不足')}
 
 ## K线形态
 {patterns.get('summary', '未识别到明显K线形态')}
@@ -312,8 +257,6 @@ class TechnicalAnalyst(BaseAgent):
 4. **关键价位**：重要支撑压力位
 5. **技术评分**：0-100分（50为中性，越高越看涨）
 6. **操作建议**：基于技术面的具体建议"""
-
-        return prompt
 
     def _build_situation(self, tech_data: Dict) -> str:
         """构建情境描述（用于记忆检索）"""

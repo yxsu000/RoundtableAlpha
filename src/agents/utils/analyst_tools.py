@@ -709,12 +709,19 @@ def _determine_trend(df: pd.DataFrame) -> Dict[str, Any]:
 
     strength = max(0, min(100, strength))
 
+    # 描述用中文枚举：英文 up/down 直接进 prompt 时，模型容易按方向词义重述错
+    zh = {"up": "上升", "down": "下降", "sideways": "横盘", "unknown": "未知"}
+
     return {
         "short": short_trend,
         "medium": medium_trend,
         "long": long_trend,
         "strength": strength,
-        "description": f"短期{short_trend}，中期{medium_trend}，长期{long_trend}，强度{strength}分",
+        "description": (
+            f"短期{zh.get(short_trend, short_trend)}，"
+            f"中期{zh.get(medium_trend, medium_trend)}，"
+            f"长期{zh.get(long_trend, long_trend)}，强度{strength}分"
+        ),
     }
 
 

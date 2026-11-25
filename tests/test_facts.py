@@ -125,3 +125,58 @@ def test_fundamental_financial_present():
 
 def test_merge_facts_later_wins():
     assert facts.merge_facts({"a": 1, "b": 1}, {"b": 2}) == {"a": 1, "b": 2}
+
+
+# ==================== Task 3: 分析师接入 facts ====================
+
+from src.agents.analysts.technical_analyst import TechnicalAnalyst
+from src.agents.analysts.sentiment_analyst import SentimentAnalyst
+from src.agents.analysts.fundamental_analyst import FundamentalAnalyst
+from tests.fakes import CapturingLLM
+
+SWAPPED = "DIF -44.64 < DEA -40.04，空头；VWAP 482.56，跌破；隐含 ROE 约 27%"
+
+
+def _facts_case(agent_cls):
+    """喂一个故意把数值写反的 LLM，断言它拿到的 prompt 与留下的 facts 都是真值"""
+    llm, adapter = CapturingLLM(SWAPPED), FakeAdapter()
+    result = agent_cls("x", llm, adapter).execute({"stock_code": "000001"})
+    rendered = facts.render_facts(result.metadata["facts"])
+    assert rendered and rendered in llm.prompts[0]  # prompt 与 facts 逐字相同
+    assert "nan" not in llm.prompts[0].lower()
+    assert result.content == SWAPPED               # 自由文本里模型爱怎么写怎么写
+    return result
+
+
+def test_technical_analyst_prompt_and_facts_use_same_rendering():
+    result = _facts_case(TechnicalAnalyst)
+    truth = at.get_technical_indicators(FakeAdapter(), "000001")
+    assert result.metadata["facts"]["dif"] == pytest.approx(truth["indicators"]["macd"]["dif"])
+
+
+def test_sentiment_analyst_facts_have_chinese_vwap_position():
+    result = _facts_case(SentimentAnalyst)
+    assert result.metadata["facts"]["vwap_position"] in ("上方", "下方", "附近")
+
+
+def test_fundamental_analyst_gets_real_roe():
+    result = _facts_case(FundamentalAnalyst)
+    assert result.metadata["facts"]["roe"] == 23.57
+
+
+def test_fundamental_without_financial_says_insufficient():
+    llm, adapter = CapturingLLM(), FakeAdapter(with_financial=False)
+    result = FundamentalAnalyst("x", llm, adapter).execute({"stock_code": "000001"})
+    assert result.metadata["facts"]["roe"] is None
+    assert "| ROE | 数据不足 |" in llm.prompts[0]
+
+
+def test_prompt_rules_no_longer_conflict_with_data():
+    assert '以数据中的"MACD信号"字段为准' in TechnicalAnalyst.SYSTEM_PROMPT
+    assert "数据边界" in FundamentalAnalyst.SYSTEM_PROMPT
+
+
+def test_trend_description_is_chinese():
+    llm = CapturingLLM()
+    TechnicalAnalyst("x", llm, FakeAdapter()).execute({"stock_code": "000001"})
+    assert "短期上升" in llm.prompts[0] or "短期下降" in llm.prompts[0]

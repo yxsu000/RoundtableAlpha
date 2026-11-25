@@ -18,6 +18,7 @@ from src.agents.utils.analyst_tools import (
     get_fundamental_data,
     build_stock_context,
 )
+from src.agents.utils.facts import extract_fundamental_facts, render_facts
 from src.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -57,6 +58,9 @@ class FundamentalAnalyst(BaseAgent):
    - 行业增长对比
 
 请给出基本面综合评估和投资价值判断。
+
+【数据边界】只分析下方数据中给出的指标。需要但未给出的指标（现金流、行业对比、
+估值历史分位等）直接写"数据不足"，禁止用 PB/PE 等已有数值推算其他指标。
 
 分析要点：
 - 先评估估值水平是否合理
@@ -129,10 +133,13 @@ class FundamentalAnalyst(BaseAgent):
                 look_back_days=120
             )
 
-            # 3. 构建分析prompt
-            prompt = self._build_analysis_prompt(fund_data, stock_data)
+            # 3. 确定性数值（程序计算，prompt 与 metadata 共用同一份）
+            fact_data = extract_fundamental_facts(fund_data)
 
-            # 4. 获取历史经验
+            # 4. 构建分析prompt
+            prompt = self._build_analysis_prompt(fund_data, stock_data, fact_data)
+
+            # 5. 获取历史经验
             past_lessons = ""
             if self.memory:
                 situation = self._build_situation(fund_data)
@@ -141,16 +148,16 @@ class FundamentalAnalyst(BaseAgent):
             if past_lessons:
                 prompt += f"\n\n## 历史经验参考\n{past_lessons}"
 
-            # 5. 调用LLM分析
+            # 6. 调用LLM分析
             analysis_content = self.llm.chat_with_system(
                 system_prompt=self.SYSTEM_PROMPT,
                 user_message=prompt
             )
 
-            # 6. 计算基本面评分
+            # 7. 计算基本面评分
             score = self._calculate_score(fund_data, stock_data)
 
-            # 7. 提取关键信号
+            # 8. 提取关键信号
             signals = self._extract_signals(fund_data)
 
             return AgentResult(
@@ -161,6 +168,7 @@ class FundamentalAnalyst(BaseAgent):
                     "stock_code": stock_code,
                     "score": score,
                     "signals": signals,
+                    "facts": fact_data,
                     "pe": fund_data.get("pe"),
                     "pb": fund_data.get("pb"),
                     "evaluation": fund_data.get("evaluation"),
@@ -176,13 +184,14 @@ class FundamentalAnalyst(BaseAgent):
                 metadata={"stock_code": stock_code, "error": str(e)}
             )
 
-    def _build_analysis_prompt(self, fund_data: Dict, stock_data: Dict) -> str:
-        """构建分析prompt"""
+    def _build_analysis_prompt(self, fund_data: Dict, stock_data: Dict, fact_data: Dict) -> str:
+        """构建分析prompt
+
+        PE/PB/ROE 等数值一律由 render_facts 输出（ROE 及报告期来自财务指标表），
+        模型不再有"只有 PE/PB、却要分析 ROE 趋势"的诱因。
+        """
         code = fund_data.get("code", "")
         name = fund_data.get("name", "")
-        pe = fund_data.get("pe")
-        pb = fund_data.get("pb")
-        evaluation = fund_data.get("evaluation", "未知")
         circ_share = fund_data.get("circ_share")
 
         prompt = f"""请分析以下股票的基本面：
@@ -190,12 +199,10 @@ class FundamentalAnalyst(BaseAgent):
 ## 股票信息
 - 代码：{code}
 - 名称：{name}
-
-## 估值指标
-- 市盈率(PE)：{pe if pe else 'N/A'}
-- 市净率(PB)：{pb if pb else 'N/A'}
 - 流通股本：{circ_share if circ_share else 'N/A'}
-- 估值评估：{evaluation}
+
+## 确定性指标数据（程序计算）
+{render_facts(fact_data)}
 
 """
 

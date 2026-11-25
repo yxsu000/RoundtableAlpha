@@ -148,7 +148,7 @@ def test_search_stock_news_filters_dedups_and_sorts(monkeypatch):
     assert out["success"] is True and out["news_count"] == 2
     assert [n["url"] for n in out["news"]] == ["https://a.com/1", "https://c.com/3"]
     assert out["news"][0]["relevance"] == "strong"
-    assert "lang:zh after:" in s.calls[0]["json"]["query"] and s.calls[0]["json"]["count"] == 10
+    assert "lang:zh after:" in s.calls[0]["json"]["query"] and s.calls[0]["json"]["count"] == 20  # 多取一倍再过滤
 
 
 def test_all_noise_is_failure_not_exception():
@@ -273,3 +273,77 @@ def test_unconfigured_search_degrades(monkeypatch):
 def test_old_sources_removed():
     for name in ("get_news_data", "get_akshare_news_data", "get_weibo_sentiment"):
         assert not hasattr(at, name), name
+
+
+# ==================== Task 5: 新闻分析师适配 ====================
+
+from tests.fakes import CapturingLLM, FakeAdapter
+from src.agents.analysts.news_analyst import NewsAnalyst
+
+REPLY = ('```json\n{"overall_sentiment":"neutral","overall_score":55,"confidence":0.6,'
+         '"dimension_scores":{},"key_events":[],"risk_factors":[],"catalysts":[],"summary":"x"}\n```')
+MULTI = {
+    "code": "000001", "name": "测试股份", "data_completeness": 3,
+    "news": {"success": True, "news_count": 1,
+             "news": [{"title": "测试股份拟回购", "content": "c", "source": "证券时报",
+                       "publish_time": "2026-11-22 10:10", "relevance": "strong"}]},
+    "industry": {"success": True, "industry": "通信", "news_count": 1,
+                 "news": [{"title": "通信板块景气度回升", "content": "c", "source": "上海证券报",
+                           "publish_time": "2026-11-23 09:00", "relevance": "weak"}]},
+    "notices": {"success": False}, "reports": {"success": False},
+}
+
+
+class _AdapterWithIndustry(FakeAdapter):
+    def get_stock_info(self, code, date_=None):
+        return {**super().get_stock_info(code, date_), "industry": "通信"}
+
+
+def test_news_analyst_prompt_has_industry_and_no_weibo(monkeypatch):
+    import src.agents.analysts.news_analyst as mod
+    captured = {}
+
+    def fake_multi(code, stock_name="", industry="", **kwargs):
+        captured["industry"] = industry
+        return MULTI
+
+    monkeypatch.setattr(mod, "get_multi_source_news_data", fake_multi)
+    llm = CapturingLLM(REPLY)
+    result = NewsAnalyst("x", llm, _AdapterWithIndustry()).execute(
+        {"stock_code": "000001", "stock_name": "测试股份"}
+    )
+    prompt = llm.prompts[0]
+    assert captured["industry"] == "通信"
+    assert "行业动态" in prompt and "通信板块景气度回升" in prompt
+    assert "微博" not in prompt and "补充搜索" not in prompt
+    assert "数据完整度**: 3/3" in result.content
+    assert result.metadata["score"] == 55
+
+
+def test_rule_score_counts_buyback_and_ignores_weibo():
+    data = {"notices": {"success": True, "high_priority": [{"type": "回购预案"}, {"type": "审计机构变更"}]},
+            "reports": {"success": False}, "weibo": {"success": True, "score": 1.0}}
+    assert NewsAnalyst("x", None)._calculate_rule_base_score(data) == 51   # 50 + 5 - 4；微博不再计分
+
+
+def test_noise_detection_portal_titles_from_live_results():
+    """标题取自 2026-11-25 真实搜索结果（count=20 时混进来的门户页）"""
+    assert ns.is_noise(_hit("中际旭创(sz300308)", "https://x.com/1"), "中际旭创", "300308")
+    assert ns.is_noise(
+        _hit("中际旭创(sz300308)股票价格_股票实时行情_走势图-新浪财经", "https://x.com/2"),
+        "中际旭创", "300308",
+    )
+    assert ns.is_noise(
+        _hit("中际旭创(03308)公司概况_港股行情_同花顺金融网", "https://x.com/3"),
+        "中际旭创", "300308",
+    )
+    assert not ns.is_noise(
+        _hit("完成近50亿元回购两个月，中际旭创再推最高40亿元回购方案", "https://x.com/4"),
+        "中际旭创", "300308",
+    )
+
+
+def test_site_homepage_is_noise():
+    homepage = _hit("e公司，上市公司资讯第一平台。最新、最快、最有价值的上市公司快讯", "https://www.stcn.com/")
+    assert ns.is_noise(homepage, "中际旭创", "300308")
+    assert not ns.is_noise(REAL, "中际旭创", "300308")   # /a/1.html 是文章页

@@ -15,6 +15,7 @@ import re
 import time
 from datetime import date, datetime, timedelta
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 
 import requests
@@ -49,8 +50,14 @@ _NOISE_TITLE_KEYWORDS = (
     "行情中心",
     "个股概览",
     "个股产品",
+    "个股行情",
     "最新价格行情",
     "实时走势",
+    "股票价格",
+    "实时行情",
+    "走势图",
+    "公司概况",
+    "港股行情",
     "股票价格和图表",
     "股價",
 )
@@ -196,6 +203,8 @@ def _normalize_title(title: str, stock_name: str, code: str) -> str:
     if code:
         text = text.replace(code, "")
     text = _STOCK_TOKEN.sub("", text)
+    # 去掉代码后可能残留 "(sz)" 这类交易所前缀，否则"中际旭创(sz300308)"会被当成有实质内容
+    text = re.sub(r"(?i)(?<![a-z])(?:sh|sz|bj)(?![a-z])", "", text)
     return re.sub(r"[^\u4e00-\u9fffA-Za-z0-9]", "", text)
 
 
@@ -203,6 +212,11 @@ def is_noise(hit: Dict[str, Any], stock_name: str = "", code: str = "") -> bool:
     """行情页 / 门户页 / 纯代码标题：实测会混在真新闻里且分数不低"""
     url = str(hit.get("url") or "")
     if any(part in url for part in _NOISE_URL_PARTS):
+        return True
+
+    # 站点首页：标题往往是整段站点介绍（实测出现 "e公司，上市公司资讯第一平台…"）
+    parsed = urlparse(url)
+    if parsed.scheme and parsed.path in ("", "/"):
         return True
 
     title = str(hit.get("title") or "")
@@ -315,8 +329,11 @@ def _search(
     extra: Dict[str, Any],
 ) -> Dict[str, Any]:
     max_results = int(_cfg("news.search.max_results", 10) or 10)
+    # 多取一倍：个股查询里行情页/门户页占比很高（实测 10 条里 7 条），
+    # 过滤后容易只剩两三条。Search 按请求计费、不按条数，多取不额外花钱。
+    fetch_count = min(50, max_results * 2)
     cache = _get_cache() if use_cache else None
-    cache_key = f"news:{query}:{max_results}"
+    cache_key = f"news:{query}:{fetch_count}"
 
     if cache is not None:
         cached = cache.get(cache_key)
@@ -328,7 +345,7 @@ def _search(
         return {"success": False, "message": "未配置新闻搜索（news.search）", "news": []}
 
     try:
-        hits = client.search(query, count=max_results, ori_question=ori_question)
+        hits = client.search(query, count=fetch_count, ori_question=ori_question)
     except NewsSearchError as exc:
         logger.warning(f"新闻搜索失败: {exc}")
         return {"success": False, "message": str(exc), "news": []}

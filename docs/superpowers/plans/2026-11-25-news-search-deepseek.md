@@ -199,10 +199,13 @@ Commit（只加这 5 个文件）: `git add src/agents/utils/news_sources.py tes
 固定规则：
 
 - 查询串：`build_stock_query` → `f"{stock_name} {code} lang:zh after:{as_of - lookback_days 天:%Y-%m-%d}"`；`build_industry_query` → `f"{industry} 板块 行业动态 lang:zh after:{同上}"`。个股查询附带 `ori_question=f"{stock_name}最近有什么利好或利空"`。
+- 请求条数取 `max_results * 2`（上限 50）：个股查询里行情页占比很高（实测 10 条里 7 条），
+  过滤后只剩两三条；Search 按请求计费、不按条数，多取不额外花钱。缓存键含该条数。
 - 噪音判定 `is_noise`（命中任一即噪音）：
   1. `url` 含以下任一片段：`investing.com/equities/`、`tradingview.com/symbols/`、`finance.yahoo.com/quote/`、`xueqiu.com/S/`、`quote.eastmoney.com`、`szse.cn/certificate/individual`。
-  2. `title` 含以下任一关键词：`行情走势`、`行情中心`、`个股概览`、`个股产品`、`最新价格行情`、`实时走势`、`股票价格和图表`、`股價`。
-  3. 纯标识标题：把 `stock_name`、`code`、括号、空白从 `title` 中去掉后为空。
+  2. 站点首页：`urlparse(url).path` 为 `""` 或 `"/"`（标题常是整段站点介绍）。
+  3. `title` 含以下任一关键词：`行情走势`、`行情中心`、`个股概览`、`个股产品`、`个股行情`、`最新价格行情`、`实时走势`、`股票价格`、`实时行情`、`走势图`、`公司概况`、`港股行情`、`股票价格和图表`、`股價`。
+  4. 纯标识标题：把 `stock_name`、`code`、括号、空白以及残留的 `sh/sz/bj` 前缀从 `title` 中去掉后为空（实测 `中际旭创(sz300308)` 去掉代码后残留 `sz`）。
 - 相关性分级与现有 `get_akshare_news_data` 相同：`stock_name in title` → `strong`；`stock_name in content or code in title or code in content` → `medium`；否则 `weak`。
 - 去重（同一事件常被多站转载，标题只差代码后缀或站点名；以下规则已用实测标题验证过）：
 
@@ -418,7 +421,7 @@ Commit: `git add src/agents/utils/analyst_tools.py tests/test_news_sources.py &&
 **Interfaces:**
 - Consumes: Task 2 的 `search_stock_news` / `search_industry_news` / `DeepSeekSearchClient.from_config`；Task 3 的两个 AKShare 函数。
 - Produces（`analyst_tools.py`）:
-  - `get_multi_source_news_data(code: str, stock_name: str = "", industry: str = "", search_client=_UNSET, timeout: float = 20.0) -> Dict`
+  - `get_multi_source_news_data(code: str, stock_name: str = "", industry: str = "", search_client=_UNSET, timeout: float = 35.0) -> Dict`
     - `search_client` 传 `_UNSET` → 调 `news_sources.DeepSeekSearchClient.from_config()`（**可能得到 `None`**）；解析结果原样作为 `client` 传给两个 `search_*`，由它们决定"未配置"的降级文案。显式传入的对象原样透传（测试借此注入）。
     - 返回键：`code / name / news / industry / notices / reports / data_completeness`。`data_completeness` 为 0~3，计入 `news`、`notices`、`reports` 三个源的 `success`；`industry` 不计入。
     - `industry` 为空或 `_cfg("news.search.enable_industry")` 为假时，`industry = {"success": False, "message": "未获取行业名称"}`（关闭时为 `"已关闭行业搜索"`）。
@@ -571,12 +574,12 @@ Expected: 2 FAIL（prompt 无「行业动态」且含「微博」；规则分不
 - [ ] **Step 4: 跑测试确认通过**
 
 Run: `$PY -m pytest tests/test_news_sources.py -q --no-header -p no:cacheprovider`
-Expected: 22 passed
+Expected: 24 passed
 
 - [ ] **Step 5: 全量回归**
 
 Run: 6 个 verify 脚本 + pytest 基线命令。
-Expected: verify 数字不变；pytest `failed ≤ 14 且 errors ≤ 12`，passed ≥ `118 + 22`。
+Expected: verify 数字不变；pytest `failed ≤ 14 且 errors ≤ 12`，passed ≥ `118 + 24`。
 
 - [ ] **Step 6: 真实数据验收（2 次付费请求 ≈ ¥0.01，需用户同意）**
 

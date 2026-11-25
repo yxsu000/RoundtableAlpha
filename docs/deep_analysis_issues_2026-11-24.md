@@ -163,6 +163,9 @@ ERROR | src.agents.utils.analyst_tools:get_weibo_sentiment:1199 - 获取微博�
 **建议**：定位到具体比较语句（大概率是 `df['score'] > [阈值列表]` 或日期切片错位），
 修好后情绪分析师能拿到更完整的输入。
 
+> **2026-11-25**：整个微博源已移除。该接口只覆盖约 50 只热门股，对绝大多数股票返回
+> "不在覆盖范围"，在 `data_completeness` 里长期是 0 分却占着分母，性价比不足。
+
 ### 🟡 3.4 东方财富接口代理失败
 
 日志原文：
@@ -173,6 +176,13 @@ Max retries exceeded ... (Caused by ProxyError('Unable to connect to proxy', Rem
 
 不影响主流程（DuckDB 有数据），但说明环境的 HTTP 代理配置对 eastmoney 不通。
 **建议**：确认 `.env` / 系统代理设置，或给 akshare 调用加 `trust_env=False`。
+
+> **2026-11-25 复核**：东方财富的搜索接口与公告接口在当前环境都可达（HTTP 200、带日期），
+> 上面这条是推流接口（`push2`）与沙箱代理的问题，不是新闻获取失败的原因。
+> 真正原因见下：akshare 1.18.81 的 `stock_news_em` 里 `str.replace(r"\u3000", regex=True)`
+> 在 pandas 3.0.5（pyarrow 字符串后端）下必抛 `ArrowInvalid: invalid escape sequence: \u`，
+> 发生在联网之后、清洗阶段——所以每次深度分析的新闻段都是空的。
+> 已改为 DeepSeek Search API（`src/agents/utils/news_sources.py`），并删除该函数。
 
 ### 🟡 3.5 `look_back_days` 语义容易踩坑
 

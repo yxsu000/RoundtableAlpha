@@ -1034,7 +1034,7 @@ def get_multi_source_news_data(
     stock_name: str = "",
     industry: str = "",
     search_client=_UNSET,
-    timeout: float = 20.0,
+    timeout: float = 35.0,
 ) -> Dict[str, Any]:
     """多源新闻数据聚合（四个源并行，各自受同一个 deadline 约束）
 

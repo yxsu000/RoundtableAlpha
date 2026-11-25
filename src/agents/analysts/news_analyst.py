@@ -35,7 +35,7 @@ def render_news_report(structured: Dict[str, Any], multi_data: Dict[str, Any], f
         return "\n".join([
             "### 新闻情绪分析",
             "",
-            f"当前多源新闻数据完整度较低（{completeness}/4），未能形成可靠的结构化新闻判断。",
+            f"当前多源新闻数据完整度较低（{completeness}/3），未能形成可靠的结构化新闻判断。",
             "系统已将该维度按中性处理，建议结合技术面、基本面和资金面综合判断。",
         ])
 
@@ -55,7 +55,7 @@ def render_news_report(structured: Dict[str, Any], multi_data: Dict[str, Any], f
         f"**总体情绪**: {sentiment_cn}",
         f"**综合评分**: {final_score:.0f}/100",
         f"**置信度**: {float(confidence):.0%}" if isinstance(confidence, (int, float)) else f"**置信度**: {confidence}",
-        f"**数据完整度**: {multi_data.get('data_completeness', 0)}/4",
+        f"**数据完整度**: {multi_data.get('data_completeness', 0)}/3",
         "",
     ]
 
@@ -69,6 +69,7 @@ def render_news_report(structured: Dict[str, Any], multi_data: Dict[str, Any], f
             "news": "新闻面",
             "announcement": "公告面",
             "institutional": "机构观点",
+            "industry": "行业",
             "social": "社交情绪",
         }
         lines.extend(["#### 分项评分", "", "| 维度 | 分数 |", "|------|-----:|"])
@@ -82,6 +83,7 @@ def render_news_report(structured: Dict[str, Any], multi_data: Dict[str, Any], f
             "news": "新闻",
             "announcement": "公告",
             "report": "研报",
+            "industry": "行业",
             "social": "社交媒体",
         }
         impact_map = {"high": "高", "medium": "中", "low": "低"}
@@ -119,11 +121,9 @@ class NewsAnalyst(BaseAgent):
     新闻分析师（多源数据增强版）
 
     数据源：
-    - AKShare stock_news_em（个股新闻）
+    - DeepSeek Search API：个股新闻、行业动态（替代已失效的 AKShare 新闻与 Tavily 兜底）
     - AKShare stock_individual_notice_report（公告）
     - AKShare stock_research_report_em（研报）
-    - AKShare stock_js_weibo_report（微博情绪）
-    - Tavily（条件补充）
 
     评分机制：规则基础分 + LLM修正（±15分）
     """
@@ -134,7 +134,7 @@ class NewsAnalyst(BaseAgent):
 1. **新闻面**：公司新闻、行业动态、政策影响
 2. **公告面**：业绩预告、股权变动、重大合同等
 3. **机构观点**：研报评级、盈利预测、关注度变化
-4. **社交情绪**：微博等社交媒体舆情
+4. **行业动态**：板块景气度、产业链变化、政策影响
 
 分析原则：
 - 区分短期影响（1-5天）和长期影响（1月+）
@@ -160,7 +160,7 @@ class NewsAnalyst(BaseAgent):
   "key_events": [
     {
       "title": "事件标题",
-      "source": "news|announcement|report|social",
+      "source": "news|announcement|report|industry|social",
       "sentiment": "positive|negative|neutral",
       "impact": "high|medium|low",
       "duration": "short|medium|long"
@@ -327,15 +327,19 @@ class NewsAnalyst(BaseAgent):
         else:
             prompt += "## 📰 近期新闻\n\n暂无有效新闻数据。\n\n"
 
-        # === Tavily补充 ===
-        tavily = multi_data.get("tavily_supplement")
-        if tavily and tavily.get("success"):
-            tavily_results = tavily.get("results", [])
-            if tavily_results:
-                prompt += "### 补充搜索（行业/宏观）\n\n"
-                for r in tavily_results[:3]:
-                    prompt += f"- {r.get('title', '')}: {str(r.get('content', ''))[:150]}\n"
+        # === 行业动态（此前完全没有这一维度）===
+        industry_data = multi_data.get("industry", {})
+        if industry_data.get("success") and industry_data.get("news"):
+            industry_items = industry_data["news"]
+            prompt += f"## 🏭 行业动态（{industry_data.get('industry', '')}，{len(industry_items)}条）\n\n"
+            for n in industry_items:
+                prompt += f"{n.get('publish_time', '')} | {n.get('source', '')}\n"
+                prompt += f"  标题：{n.get('title', '')}\n"
+                if n.get("content"):
+                    prompt += f"  摘要：{n['content'][:200]}\n"
                 prompt += "\n"
+        else:
+            prompt += "## 🏭 行业动态\n\n暂无行业动态数据。\n\n"
 
         # === 公告部分 ===
         notices = multi_data.get("notices", {})
@@ -391,16 +395,6 @@ class NewsAnalyst(BaseAgent):
         else:
             prompt += "## 📊 机构研报\n\n暂无近期研报数据。\n\n"
 
-        # === 微博情绪 ===
-        weibo = multi_data.get("weibo", {})
-        if weibo.get("success"):
-            score = weibo.get("score", 0)
-            interp = weibo.get("interpretation", "")
-            prompt += f"## 💬 社交媒体情绪\n\n"
-            prompt += f"微博舆情分：{score:.2f}（{interp}，范围-1到+1）\n\n"
-        else:
-            prompt += "## 💬 社交媒体情绪\n\n暂无微博舆情数据（非热门股）。\n\n"
-
         # === 输出要求 ===
         prompt += "---\n\n"
         prompt += self.OUTPUT_INSTRUCTION
@@ -442,7 +436,7 @@ class NewsAnalyst(BaseAgent):
         """
         计算规则基础分（可解释、稳定）
 
-        基于研报评级、微博情绪、公告事件等客观数据
+        基于研报评级、公告事件等客观数据
         """
         base = 50.0
 
@@ -456,13 +450,7 @@ class NewsAnalyst(BaseAgent):
             buy_ratio = buy_count / total
             base += (buy_ratio - 0.5) * 30  # 全买入→+15，全减持→-15
 
-        # 2. 微博情绪贡献
-        weibo = multi_data.get("weibo", {})
-        if weibo.get("success"):
-            weibo_score = weibo.get("score", 0)
-            base += weibo_score * 10  # -1→-10, +1→+10
-
-        # 3. 公告事件贡献
+        # 2. 公告事件贡献
         notices = multi_data.get("notices", {})
         if notices.get("success"):
             high_notices = notices.get("high_priority", [])
@@ -478,6 +466,12 @@ class NewsAnalyst(BaseAgent):
                     base += 3
                 elif "重大资产重组" in notice_type:
                     base += 4
+                elif "回购" in notice_type:
+                    base += 5
+                elif "审计机构变更" in notice_type:
+                    base -= 4
+                elif "减持" in notice_type:
+                    base -= 3
 
         return max(0, min(100, base))
 
@@ -507,9 +501,9 @@ class NewsAnalyst(BaseAgent):
 
         基于数据完整度和LLM自评confidence
         """
-        # 数据完整度贡献（0-4个数据源）
+        # 数据完整度贡献（0-3个数据源）
         completeness = multi_data.get("data_completeness", 0)
-        data_confidence = min(completeness / 4, 1.0) * 0.6  # 最高0.6
+        data_confidence = min(completeness / 3, 1.0) * 0.6  # 最高0.6
 
         # LLM自评confidence贡献
         llm_confidence = 0.4  # 默认
@@ -553,15 +547,6 @@ class NewsAnalyst(BaseAgent):
                 signals.append({"type": "机构一致看多", "direction": "buy", "strength": "strong"})
             elif buy_ratio < 0.3:
                 signals.append({"type": "机构评级偏空", "direction": "sell", "strength": "medium"})
-
-        # 从微博情绪提取
-        weibo = multi_data.get("weibo", {})
-        if weibo.get("success"):
-            score = weibo.get("score", 0)
-            if score > 0.5:
-                signals.append({"type": "社交情绪积极", "direction": "buy", "strength": "weak"})
-            elif score < -0.5:
-                signals.append({"type": "社交情绪消极", "direction": "sell", "strength": "weak"})
 
         return signals[:5]
 

@@ -8,6 +8,7 @@
 from typing import Dict, Any, List, Optional, Union
 from datetime import datetime, timedelta
 import math
+import re
 
 import pandas as pd
 
@@ -936,19 +937,31 @@ def get_notice_summary(code: str, days: int = 30) -> Dict[str, Any]:
     Returns:
         公告摘要数据
     """
-    NOTICE_IMPORTANCE = {
-        "业绩预告": "high",
-        "业绩快报": "high",
-        "分配方案实施": "high",
-        "重大资产重组": "high",
-        "股权变动": "high",
-        "诉讼仲裁": "high",
-        "处罚": "high",
-        "月度经营情况": "medium",
-        "调研活动": "medium",
-        "合同公告": "medium",
-        "投资": "medium",
-    }
+    # 按"关键词 → 等级"子串匹配（旧表用精确匹配，key 与东财真实类型名对不上，
+    # 实测 300308 近 30 天 20 条公告里 high 为 0，含 20~40 亿回购）
+    NOTICE_RULES = [
+        ("业绩预告", "high"),
+        ("业绩快报", "high"),
+        ("回购", "high"),
+        ("重大资产重组", "high"),
+        ("股权变动", "high"),
+        ("诉讼仲裁", "high"),
+        ("处罚", "high"),
+        ("退市风险警示", "high"),
+        ("审计机构变更", "high"),
+        ("分配方案", "high"),
+        ("董事会决议", "medium"),
+        ("股东大会", "medium"),
+        ("调研活动", "medium"),
+        ("合同", "medium"),
+        ("投资", "medium"),
+        ("股权激励", "medium"),
+        ("增持", "medium"),
+        ("减持", "medium"),
+        ("季度报告", "medium"),
+        ("半年度报告", "medium"),
+        ("年度报告", "medium"),
+    ]
 
     try:
         import akshare as ak
@@ -968,10 +981,15 @@ def get_notice_summary(code: str, days: int = 30) -> Dict[str, Any]:
             return {"success": True, "code": code, "total": 0,
                     "high_priority": [], "medium_priority": [], "low_count": 0}
 
-        # 分级
-        recent["importance"] = recent["公告类型"].map(
-            lambda t: NOTICE_IMPORTANCE.get(str(t), "low")
-        )
+        # 分级（子串匹配：东财的"公告类型"常有"预案/报告书/进展"等后缀）
+        def _importance(notice_type) -> str:
+            text = str(notice_type)
+            for keyword, level in NOTICE_RULES:
+                if keyword in text:
+                    return level
+            return "low"
+
+        recent["importance"] = recent["公告类型"].map(_importance)
 
         high = recent[recent["importance"] == "high"]
         medium = recent[recent["importance"] == "medium"]
@@ -1046,18 +1064,23 @@ def get_report_summary(code: str, days: int = 90) -> Dict[str, Any]:
         if recent.empty:
             return {"success": True, "code": code, "count": 0,
                     "rating_distribution": {}, "consensus_eps": None,
-                    "latest_reports": []}
+                    "consensus_eps_year": None, "latest_reports": [],
+                    "attention_trend": "持平"}
 
         # 评级分布
         rating_dist = recent["东财评级"].value_counts().to_dict()
 
-        # 一致预期EPS（取第一列盈利预测的中位数）
+        # 一致预期EPS（取第一列盈利预测的中位数）＋该列对应的预测年份
         eps_cols = [c for c in df.columns if "盈利预测-收益" in c]
         consensus_eps = None
+        consensus_eps_year = None
         if eps_cols:
             eps_values = pd.to_numeric(recent[eps_cols[0]], errors="coerce").dropna()
             if not eps_values.empty:
                 consensus_eps = round(float(eps_values.median()), 2)
+            year_match = re.search(r"(20\d{2})", str(eps_cols[0]))
+            if year_match:
+                consensus_eps_year = year_match.group(1)
 
         # 最新3篇
         latest = recent.head(3)
@@ -1070,10 +1093,16 @@ def get_report_summary(code: str, days: int = 90) -> Dict[str, Any]:
                 "date": str(row.get("日期", ""))[:10],
             })
 
-        # 关注度趋势：近3月 vs 近6月
-        cutoff_6m = datetime.now() - timedelta(days=180)
-        count_6m = len(df[df["日期"] >= cutoff_6m])
-        attention_trend = "增加" if len(recent) > count_6m / 2 else "减少"
+        # 关注度趋势：近 N 天 vs 再往前 N 天（旧逻辑拿 90 天数量比 180 天的一半，
+        # 分布均匀时恒为"减少"）
+        cutoff_prev = datetime.now() - timedelta(days=days * 2)
+        previous = df[(df["日期"] >= cutoff_prev) & (df["日期"] < cutoff)]
+        if len(recent) > len(previous):
+            attention_trend = "增加"
+        elif len(recent) < len(previous):
+            attention_trend = "减少"
+        else:
+            attention_trend = "持平"
 
         return {
             "success": True,
@@ -1081,6 +1110,7 @@ def get_report_summary(code: str, days: int = 90) -> Dict[str, Any]:
             "count": len(recent),
             "rating_distribution": rating_dist,
             "consensus_eps": consensus_eps,
+            "consensus_eps_year": consensus_eps_year,
             "latest_reports": latest_list,
             "attention_trend": attention_trend,
         }

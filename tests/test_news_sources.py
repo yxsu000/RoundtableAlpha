@@ -186,3 +186,40 @@ def test_cache_hit_skips_network():
     ns.search_stock_news("300308", "中际旭创", client=client)
     ns.search_stock_news("300308", "中际旭创", client=client)
     assert len(s.calls) == 1
+
+
+# ==================== Task 3: 公告分级 / 研报摘要 ====================
+
+import akshare as akshare
+
+from src.agents.utils import analyst_tools as at
+
+TODAY = pd.Timestamp.now().normalize()
+
+
+def test_notice_priority_substring_and_buyback(monkeypatch):
+    df = pd.DataFrame({
+        "公告标题": ["关于回购股份方案的公告", "三季度报告全文", "董事会决议公告", "关于变更审计机构的公告"],
+        "公告类型": ["回购预案", "三季度报告全文", "董事会决议公告", "审计机构变更"],
+        "公告日期": [TODAY] * 4,
+    })
+    monkeypatch.setattr(akshare, "stock_individual_notice_report", lambda security: df)
+    out = at.get_notice_summary("300308")
+    assert [n["type"] for n in out["high_priority"]] == ["回购预案", "审计机构变更"]
+    assert [n["type"] for n in out["medium_priority"]] == ["三季度报告全文", "董事会决议公告"]
+    assert out["low_count"] == 0
+
+
+def test_report_summary_labels_eps_year_and_trend(monkeypatch):
+    recent = pd.date_range("2026-10-01", periods=4)      # 距今天不到 90 天
+    previous = pd.date_range("2026-07-01", periods=6)    # 落在 90~180 天之前这一档
+    df = pd.DataFrame({
+        "日期": recent.append(previous),
+        "东财评级": ["买入"] * 10,
+        "盈利预测-收益-2026-12-31": [29.0, 29.4, 29.8, 30.0] + [28.0] * 6,
+        "报告名称": ["r"] * 10, "机构": ["i"] * 10,
+    })
+    monkeypatch.setattr(akshare, "stock_research_report_em", lambda symbol: df)
+    out = at.get_report_summary("300308")
+    assert out["count"] == 4 and out["consensus_eps"] == 29.6 and out["consensus_eps_year"] == "2026"
+    assert out["attention_trend"] == "减少"

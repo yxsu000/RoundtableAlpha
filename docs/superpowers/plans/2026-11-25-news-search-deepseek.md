@@ -37,7 +37,7 @@
 
 **Files:**
 - Create: `src/agents/utils/news_sources.py`
-- Modify: `config/config.yaml`（文件末尾追加 `news:` 段）、`.env.example`（`TAVILY_API_KEY` 之后）、`src/config.py:139-143`（`_load_env`）
+- Modify: `config/config.yaml`（**本地文件，被 .gitignore**）+ `config/config.yaml.example`（入库，同步同一段）、`.env.example`（`TAVILY_API_KEY` 之后）、`src/config.py:139-143`（`_load_env`）
 
 **Interfaces:**
 - Produces（`news_sources.py`）:

@@ -142,6 +142,11 @@ class Config:
             self._config.setdefault("search", {}).setdefault("tavily", {})
             self._config["search"]["tavily"]["api_key"] = os.getenv("TAVILY_API_KEY")
 
+        # 新闻搜索（DeepSeek Search API）
+        if os.getenv("DEEPSEEK_API_KEY"):
+            self._config.setdefault("news", {}).setdefault("search", {})
+            self._config["news"]["search"]["api_key"] = os.getenv("DEEPSEEK_API_KEY")
+
     def get(self, key: str, default: Any = None) -> Any:
         """
         获取配置项

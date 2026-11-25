@@ -15,6 +15,7 @@
 
 from typing import Dict, Any, Optional
 from src.agents.base import BaseAgent, AgentResult
+from src.agents.utils.reports import format_analyst_reports
 from src.agents.schemas import TraderProposal, render_trader_proposal
 from src.utils.logger import get_logger
 
@@ -102,23 +103,13 @@ FINAL TRANSACTION PROPOSAL: **BUY/HOLD/SELL**
                 if e.get("reflection")
             ])
 
-        # 构建确定性快照（防幻觉）
-        snapshot = ""
-        if self.adapter:
-            from src.agents.utils.analyst_tools import build_verified_snapshot
-            snapshot = build_verified_snapshot(
-                self.adapter, stock_code,
-                end_date=state.get("analysis_date")
-            )
-
-        # 构建prompt
+        # 构建prompt（确定性数值随分析师报告一起进入 prompt，见 format_analyst_reports）
         prompt = self._build_prompt(
             stock_code=stock_code,
             stock_name=stock_name,
             reports=reports,
             investment_plan=investment_plan,
-            past_lessons=past_lessons,
-            snapshot=snapshot
+            past_lessons=past_lessons
         )
 
         # 优先尝试结构化输出（参考 TradingAgents 的 invoke_structured_or_freetext）
@@ -176,16 +167,11 @@ FINAL TRANSACTION PROPOSAL: **BUY/HOLD/SELL**
         reports: str,
         investment_plan: str,
         past_lessons: str,
-        snapshot: str = ""
     ) -> str:
         """构建交易决策prompt"""
         prompt_parts = [
             f"## 股票信息\n股票代码: {stock_code}\n股票名称: {stock_name}",
         ]
-
-        # 注入确定性快照（防幻觉，放在最前面让 LLM 先看到真实数据）
-        if snapshot:
-            prompt_parts.append(f"\n{snapshot}")
 
         prompt_parts.append("\n## 分析师报告摘要\n")
         prompt_parts.append(reports)
@@ -215,28 +201,8 @@ FINAL TRANSACTION PROPOSAL: **BUY/HOLD/SELL**
         return "\n".join(prompt_parts)
 
     def _get_analyst_reports(self, state: Dict) -> str:
-        """提取分析师报告"""
-        parts = []
-
-        report_keys = [
-            ("technical_report", "技术分析"),
-            ("fundamental_report", "基本面分析"),
-            ("news_report", "新闻分析"),
-            ("sentiment_report", "资金面分析"),
-        ]
-
-        for key, title in report_keys:
-            report = state.get(key)
-            if report:
-                if isinstance(report, dict):
-                    content = report.get("content", str(report))
-                elif hasattr(report, "content"):
-                    content = report.content
-                else:
-                    content = str(report)
-                parts.append(f"### {title}\n{content}")
-
-        return "\n\n".join(parts) if parts else "暂无分析师报告"
+        """提取分析师报告（含确定性指标快照）"""
+        return format_analyst_reports(state)
 
     def _build_situation(self, reports: str, investment_plan: str) -> str:
         """构建情境描述（用于记忆检索）"""

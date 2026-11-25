@@ -180,3 +180,42 @@ def test_trend_description_is_chinese():
     llm = CapturingLLM()
     TechnicalAnalyst("x", llm, FakeAdapter()).execute({"stock_code": "000001"})
     assert "短期上升" in llm.prompts[0] or "短期下降" in llm.prompts[0]
+
+
+# ==================== Task 4: 下游 agent 统一看到事实块 ====================
+
+from src.agents.utils.reports import format_analyst_reports
+from src.agents.researchers import BullResearcher, BearResearcher, ResearchManager
+from src.agents.trader.trader import Trader
+from src.agents.portfolio.portfolio_manager import PortfolioManager
+from src.agents.risk import AggressiveAnalyst, ConservativeAnalyst, NeutralAnalyst, RiskManager
+
+DOWNSTREAM = [
+    BullResearcher, BearResearcher, ResearchManager,
+    Trader, PortfolioManager,
+    AggressiveAnalyst, ConservativeAnalyst, NeutralAnalyst, RiskManager,
+]
+
+
+def test_reports_without_facts_unchanged():
+    assert format_analyst_reports({"technical_report": {"content": "技术分析"}}) == \
+        "### 技术分析\n技术分析"
+    assert format_analyst_reports({}) == "暂无分析师报告"
+
+
+def test_facts_block_appended_not_truncated():
+    state = {"technical_report": {"content": "甲" * 800, "facts": facts.extract_technical_facts(TECH)}}
+    text = format_analyst_reports(state, max_chars=500)
+    assert text.startswith("### 技术分析\n" + "甲" * 500 + "...")
+    assert "| DIF | -71.9912 |" in text and "唯一真相源" in text
+
+
+def test_every_downstream_agent_sees_facts():
+    state = {"technical_report": {"content": "DIF -44.64 空头", "facts": facts.extract_technical_facts(TECH)}}
+    for cls in DOWNSTREAM:
+        agent = cls(CapturingLLM())
+        assert "| DIF | -71.9912 |" in agent._get_analyst_reports(state), cls.__name__
+
+
+def test_verified_snapshot_removed():
+    assert not hasattr(at, "build_verified_snapshot")

@@ -15,6 +15,7 @@
 
 from typing import Dict, Any, Optional
 from src.agents.base import BaseAgent, AgentResult
+from src.agents.utils.reports import format_analyst_reports
 from src.agents.schemas import ResearchPlan, render_research_plan
 from src.utils.logger import get_logger
 
@@ -193,28 +194,8 @@ class ResearchManager(BaseAgent):
         return "\n".join(prompt_parts)
 
     def _get_analyst_reports(self, state: Dict) -> str:
-        """提取分析师报告"""
-        parts = []
-
-        report_keys = [
-            ("technical_report", "技术分析"),
-            ("fundamental_report", "基本面分析"),
-            ("news_report", "新闻分析"),
-            ("sentiment_report", "资金面分析"),
-        ]
-
-        for key, title in report_keys:
-            report = state.get(key)
-            if report:
-                if isinstance(report, dict):
-                    content = report.get("content", str(report))
-                elif hasattr(report, "content"):
-                    content = report.content
-                else:
-                    content = str(report)
-                parts.append(f"### {title}\n{content}")
-
-        return "\n\n".join(parts) if parts else "暂无分析师报告"
+        """提取分析师报告（含确定性指标快照）"""
+        return format_analyst_reports(state)
 
     def _build_situation(self, reports: str, history: str) -> str:
         """构建情境描述（用于记忆检索）"""

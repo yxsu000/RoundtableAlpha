@@ -5,10 +5,12 @@
 提供各分析师获取数据的统一接口
 """
 
-from typing import Dict, Any, List, Optional, Union
+from typing import Dict, Any, List, Optional, Tuple, Union
 from datetime import datetime, timedelta
 import math
 import re
+import threading
+import time
 
 import pandas as pd
 
@@ -276,60 +278,6 @@ def get_fundamental_data(
     except Exception as e:
         logger.error(f"获取基本面数据失败: {e}")
         return {"success": False, "message": str(e)}
-
-
-def get_news_data(
-    search_tool,
-    stock_name: str,
-    code: str,
-    days: int = 7
-) -> Dict[str, Any]:
-    """
-    获取新闻数据
-
-    Args:
-        search_tool: 搜索工具
-        stock_name: 股票名称
-        code: 股票代码
-        days: 搜索最近几天的新闻
-
-    Returns:
-        新闻数据
-    """
-    try:
-        if search_tool is None:
-            return {"success": False, "message": "搜索工具未配置", "news": []}
-
-        # 搜索新闻
-        news_result = search_tool.search_stock_news(stock_name, code)
-
-        if not news_result or not news_result.get("success"):
-            return {"success": False, "message": "未找到相关新闻", "news": []}
-
-        news_list = news_result.get("results", [])
-
-        # 格式化新闻
-        formatted_news = []
-        for news in news_list[:10]:  # 最多10条
-            formatted_news.append({
-                "title": news.get("title", ""),
-                "content": news.get("content", "")[:300] if news.get("content") else "",
-                "url": news.get("url", ""),
-                "source": news.get("source", ""),
-                "date": news.get("date", ""),
-            })
-
-        return {
-            "success": True,
-            "code": code,
-            "name": stock_name,
-            "news_count": len(formatted_news),
-            "news": formatted_news,
-        }
-
-    except Exception as e:
-        logger.error(f"获取新闻数据失败: {e}")
-        return {"success": False, "message": str(e), "news": []}
 
 
 def get_money_flow_data(
@@ -839,87 +787,6 @@ def get_enhanced_fundamental_data(
 # ==================== 多源新闻情绪数据接口 ====================
 
 
-def get_akshare_news_data(code: str, stock_name: str = "") -> Dict[str, Any]:
-    """
-    从AKShare获取个股新闻并过滤
-
-    接口: stock_news_em（东方财富个股新闻）
-    过滤规则：
-    1. 去除内容为纯数字/乱码的条目
-    2. 按相关性分级（strong/medium/weak）
-    3. 最多保留7条
-
-    Args:
-        code: 股票代码
-        stock_name: 股票名称（用于相关性判断）
-
-    Returns:
-        过滤后的新闻数据
-    """
-    try:
-        import akshare as ak
-
-        code = _normalize_code(code)
-        df = ak.stock_news_em(symbol=code)
-
-        if df is None or df.empty:
-            return {"success": False, "message": "未获取到新闻数据", "news": []}
-
-        # 过滤和分级
-        valid_news = []
-        for _, row in df.iterrows():
-            title = str(row.get("新闻标题", ""))
-            content = str(row.get("新闻内容", ""))
-            source = str(row.get("文章来源", ""))
-            publish_time = str(row.get("发布时间", ""))
-            url = str(row.get("新闻链接", ""))
-
-            # 规则1: 内容过短或纯数字 → 丢弃
-            if len(content) < 20:
-                continue
-            digit_ratio = sum(c.isdigit() or c in ".-,% " for c in content) / max(len(content), 1)
-            if digit_ratio > 0.6:
-                continue
-
-            # 规则2: 相关性分级
-            if stock_name and stock_name in title:
-                relevance = "strong"
-            elif stock_name and stock_name in content:
-                relevance = "medium"
-            elif code in title or code in content:
-                relevance = "medium"
-            else:
-                relevance = "weak"
-
-            valid_news.append({
-                "title": title,
-                "content": content[:300],
-                "source": source,
-                "publish_time": publish_time,
-                "url": url,
-                "relevance": relevance,
-            })
-
-        # 按相关性排序
-        order = {"strong": 0, "medium": 1, "weak": 2}
-        valid_news.sort(key=lambda x: order.get(x["relevance"], 3))
-
-        # 最多保留7条
-        valid_news = valid_news[:7]
-
-        return {
-            "success": True,
-            "code": code,
-            "name": stock_name,
-            "news_count": len(valid_news),
-            "news": valid_news,
-        }
-
-    except Exception as e:
-        logger.error(f"AKShare新闻获取失败: {e}")
-        return {"success": False, "message": str(e), "news": []}
-
-
 def get_notice_summary(code: str, days: int = 30) -> Dict[str, Any]:
     """
     获取个股公告摘要
@@ -1120,134 +987,106 @@ def get_report_summary(code: str, days: int = 90) -> Dict[str, Any]:
         return {"success": False, "message": str(e)}
 
 
-def get_weibo_sentiment(code: str, stock_name: str = "") -> Dict[str, Any]:
+_UNSET = object()
+
+
+class _SourceTask:
+    """在一个守护线程里跑一个数据源，便于统一超时
+
+    用守护线程而不是 ThreadPoolExecutor：akshare 的阻塞调用没有超时参数，
+    超时后线程仍会跑完，守护线程不会拖住进程退出。
     """
-    获取微博舆情情绪分
 
-    接口: stock_js_weibo_report（金十数据微博舆情）
-    注意：仅覆盖约50只热门股，其他股票无数据
+    def __init__(self, label: str, fn, args: tuple = (), kwargs: Optional[Dict] = None):
+        self.label = label
+        self._box: Dict[str, Any] = {}
+        self._fn, self._args, self._kwargs = fn, args, kwargs or {}
+        self._thread = threading.Thread(
+            target=self._run, name=f"news-src-{label}", daemon=True
+        )
+        self._thread.start()
 
-    Args:
-        code: 股票代码
-        stock_name: 股票名称（用于匹配）
+    def _run(self):
+        try:
+            self._box["value"] = self._fn(*self._args, **self._kwargs)
+        except Exception as exc:  # 任一源失败都不阻塞其它源
+            self._box["error"] = exc
 
-    Returns:
-        微博情绪数据
-    """
-    try:
-        import akshare as ak
-
-        df = ak.stock_js_weibo_report(time_period="CNHOUR12")
-
-        if df is None or df.empty:
-            return {"success": False, "message": "未获取到微博舆情数据"}
-
-        # 按股票名称匹配
-        if stock_name:
-            match = df[df["name"] == stock_name]
-            if not match.empty:
-                score = float(match.iloc[0]["rate"])
-                return {
-                    "success": True,
-                    "code": code,
-                    "name": stock_name,
-                    "score": score,
-                    "interpretation": _interpret_weibo_score(score),
-                }
-
-        return {"success": False, "message": f"{stock_name or code} 不在微博舆情覆盖范围内"}
-
-    except Exception as e:
-        logger.error(f"获取微博舆情失败: {e}")
-        return {"success": False, "message": str(e)}
+    def result(self, deadline: float, timeout: float) -> Tuple[bool, Any]:
+        self._thread.join(max(0.0, deadline - time.monotonic()))
+        if self._thread.is_alive():
+            return False, f"{self.label}获取超时（>{timeout:.0f}秒）"
+        if "error" in self._box:
+            return False, str(self._box["error"])
+        return True, self._box.get("value")
 
 
-def _interpret_weibo_score(score: float) -> str:
-    """解读微博情绪分"""
-    if score < -0.5:
-        return "明显负面"
-    elif score < -0.3:
-        return "偏负面"
-    elif score < 0.3:
-        return "中性"
-    elif score < 0.5:
-        return "偏正面"
-    else:
-        return "明显正面"
+def _as_source_dict(ok: bool, value: Any) -> Dict[str, Any]:
+    if not ok:
+        return {"success": False, "message": str(value)}
+    if isinstance(value, dict):
+        return value
+    return {"success": False, "message": "数据格式异常"}
 
 
 def get_multi_source_news_data(
     code: str,
     stock_name: str = "",
-    search_tool=None,
-    use_tavily_fallback: bool = True
+    industry: str = "",
+    search_client=_UNSET,
+    timeout: float = 20.0,
 ) -> Dict[str, Any]:
-    """
-    多源新闻情绪数据聚合
+    """多源新闻数据聚合（四个源并行，各自受同一个 deadline 约束）
 
-    整合 AKShare 免费数据源，条件触发 Tavily 补充。
-    任一数据源失败不阻塞整体流程。
+    新闻与行业动态走 DeepSeek Search API，公告与研报走 AKShare。
+    任一源失败只影响自己的字段；data_completeness 计入 news / notices / reports
+    三个源（0-3），行业动态作为补充维度不计入。
 
     Args:
         code: 股票代码
         stock_name: 股票名称
-        search_tool: Tavily搜索工具（可选）
-        use_tavily_fallback: AKShare新闻不足时是否触发Tavily
-
-    Returns:
-        聚合后的多源数据
+        industry: 行业名称（为空则跳过行业动态）
+        search_client: Search 客户端；传 _UNSET 时按配置解析（可能为 None）
+        timeout: 整体超时秒数
     """
+    from src.agents.utils import news_sources
+    from src.config import config as _config
+
     code = _normalize_code(code)
+    if search_client is _UNSET:
+        search_client = news_sources.DeepSeekSearchClient.from_config()
 
-    result = {
-        "code": code,
-        "name": stock_name,
-        "news": {"success": False, "news": []},
-        "notices": {"success": False},
-        "reports": {"success": False},
-        "weibo": {"success": False},
-        "tavily_supplement": None,
-        "data_completeness": 0,  # 数据完整度 0-4
+    want_industry = bool(_config.get("news.search.enable_industry", True)) and bool(
+        (industry or "").strip()
+    )
+    deadline = time.monotonic() + timeout
+
+    tasks = {
+        "news": _SourceTask(
+            "新闻", news_sources.search_stock_news, (code, stock_name), {"client": search_client}
+        ),
+        "notices": _SourceTask("公告", get_notice_summary, (code,), {}),
+        "reports": _SourceTask("研报", get_report_summary, (code,), {}),
     }
+    if want_industry:
+        tasks["industry"] = _SourceTask(
+            "行业", news_sources.search_industry_news, (industry,), {"client": search_client}
+        )
 
-    completeness = 0
+    result: Dict[str, Any] = {"code": code, "name": stock_name}
+    for key, task in tasks.items():
+        ok, value = task.result(deadline, timeout)
+        result[key] = _as_source_dict(ok, value)
 
-    # 1. AKShare 新闻
-    news_data = get_akshare_news_data(code, stock_name)
-    result["news"] = news_data
-    if news_data.get("success"):
-        completeness += 1
+    if "industry" not in tasks:
+        result["industry"] = {
+            "success": False,
+            "message": "未获取行业名称" if not (industry or "").strip() else "已关闭行业搜索",
+        }
 
-    # 2. 公告摘要
-    notice_data = get_notice_summary(code, days=30)
-    result["notices"] = notice_data
-    if notice_data.get("success"):
-        completeness += 1
-
-    # 3. 研报摘要
-    report_data = get_report_summary(code, days=90)
-    result["reports"] = report_data
-    if report_data.get("success"):
-        completeness += 1
-
-    # 4. 微博情绪
-    weibo_data = get_weibo_sentiment(code, stock_name)
-    result["weibo"] = weibo_data
-    if weibo_data.get("success"):
-        completeness += 1
-
-    # 5. Tavily 补充（条件触发）
-    news_count = news_data.get("news_count", 0)
-    if use_tavily_fallback and search_tool and news_count < 3:
-        try:
-            tavily_result = search_tool.search_stock_news(stock_name, code)
-            if tavily_result and tavily_result.get("success"):
-                result["tavily_supplement"] = tavily_result
-        except Exception as e:
-            logger.warning(f"Tavily补充搜索失败: {e}")
-
-    result["data_completeness"] = completeness
-
+    result["data_completeness"] = sum(
+        1 for key in ("news", "notices", "reports") if result[key].get("success")
+    )
     return result
 
 

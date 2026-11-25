@@ -223,3 +223,53 @@ def test_report_summary_labels_eps_year_and_trend(monkeypatch):
     out = at.get_report_summary("300308")
     assert out["count"] == 4 and out["consensus_eps"] == 29.6 and out["consensus_eps_year"] == "2026"
     assert out["attention_trend"] == "减少"
+
+
+# ==================== Task 4: 聚合层（并行 + 超时 + 换源） ====================
+
+import time
+
+
+def _ok_news(code, stock_name="", lookback_days=None, client=None, use_cache=True):
+    time.sleep(0.3)
+    return {"success": True, "news_count": 1, "news": [{"title": "t"}]}
+
+
+def test_multi_source_runs_in_parallel(monkeypatch):
+    slow = lambda *a, **k: (time.sleep(0.3), {"success": True})[1]
+    monkeypatch.setattr(ns, "search_stock_news", _ok_news)
+    monkeypatch.setattr(ns, "search_industry_news", lambda *a, **k: (time.sleep(0.3), {"success": True})[1])
+    monkeypatch.setattr(at, "get_notice_summary", slow)
+    monkeypatch.setattr(at, "get_report_summary", slow)
+    t0 = time.time()
+    out = at.get_multi_source_news_data("000001", "测试股份", "通信", search_client=object())
+    assert set(out) == {"code", "name", "news", "industry", "notices", "reports", "data_completeness"}
+    assert out["data_completeness"] == 3 and out["industry"]["success"] is True
+    assert time.time() - t0 < 0.9          # 四个源串行至少 1.2s
+
+
+def test_slow_source_times_out(monkeypatch):
+    hang = lambda *a, **k: (time.sleep(2.0), {"success": True})[1]
+    monkeypatch.setattr(ns, "search_stock_news", _ok_news)
+    monkeypatch.setattr(at, "get_notice_summary", lambda code, days=30: {"success": True})
+    monkeypatch.setattr(at, "get_report_summary", hang)
+    t0 = time.time()
+    out = at.get_multi_source_news_data("000001", "测试股份", "", search_client=None, timeout=0.5)
+    assert time.time() - t0 < 1.5
+    assert out["reports"]["success"] is False and "超时" in out["reports"]["message"]
+    assert out["notices"]["success"] is True and out["data_completeness"] == 2   # news + notices
+
+
+def test_unconfigured_search_degrades(monkeypatch):
+    monkeypatch.setattr(ns.DeepSeekSearchClient, "from_config", classmethod(lambda cls: None))
+    monkeypatch.setattr(at, "get_notice_summary", lambda code, days=30: {"success": False})
+    monkeypatch.setattr(at, "get_report_summary", lambda code, days=90: {"success": False})
+    out = at.get_multi_source_news_data("000001", "测试股份", "")          # 不传 client → from_config → None
+    assert out["news"]["success"] is False and "未配置" in out["news"]["message"]
+    assert out["data_completeness"] == 0
+    assert "weibo" not in out and "tavily_supplement" not in out
+
+
+def test_old_sources_removed():
+    for name in ("get_news_data", "get_akshare_news_data", "get_weibo_sentiment"):
+        assert not hasattr(at, name), name

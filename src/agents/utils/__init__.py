@@ -8,7 +8,6 @@ from src.agents.utils.analyst_tools import (
     get_stock_data,
     get_technical_indicators,
     get_fundamental_data,
-    get_news_data,
     get_money_flow_data,
     build_stock_context,
     # 增强版工具
@@ -27,7 +26,6 @@ __all__ = [
     "get_stock_data",
     "get_technical_indicators",
     "get_fundamental_data",
-    "get_news_data",
     "get_money_flow_data",
     "build_stock_context",
     # 增强版工具

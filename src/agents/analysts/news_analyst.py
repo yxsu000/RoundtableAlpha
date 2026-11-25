@@ -223,16 +223,18 @@ class NewsAnalyst(BaseAgent):
 
         try:
             stock_name = state.get("stock_name", "")
-            if not stock_name and self.adapter:
-                stock_info = self.adapter.get_stock_info(stock_code)
-                stock_name = stock_info.get("name", "")
+            industry = ""
+            if self.adapter:
+                # 即使 state 已带名称也要取 stock_info：行业名用于行业动态查询
+                stock_info = self.adapter.get_stock_info(stock_code) or {}
+                stock_name = stock_name or stock_info.get("name", "")
+                industry = stock_info.get("industry", "") or ""
 
-            # 1. 获取多源数据
+            # 1. 获取多源数据（新闻/行业走 DeepSeek Search，公告/研报走 AKShare）
             multi_data = get_multi_source_news_data(
                 code=stock_code,
                 stock_name=stock_name,
-                search_tool=self.search_tool,
-                use_tavily_fallback=True
+                industry=industry,
             )
 
             # 2. 构建分析prompt

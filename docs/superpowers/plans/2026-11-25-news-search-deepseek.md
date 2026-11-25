@@ -1,6 +1,6 @@
 # 新闻获取改造（DeepSeek Search API）实施计划
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** 把深度分析里已经失效的新闻获取（AKShare 新闻必挂 + Tavily 兜底全是噪音）换成 DeepSeek Search API，新增行业动态维度，并修掉公告分级与并发超时问题。
 
@@ -64,7 +64,7 @@ news:
 
 `.env.example` 追加：`# 新闻搜索（可选，留空则复用 LLM_API_KEY）` 与 `DEEPSEEK_API_KEY=`。`config.py::_load_env` 追加：`DEEPSEEK_API_KEY` → `news.search.api_key`（写法与现有 `TAVILY_API_KEY` 分支一致）。
 
-- [ ] **Step 1: 写失败测试**（新建 `tests/test_news_sources.py`）
+- [x] **Step 1: 写失败测试**（新建 `tests/test_news_sources.py`）
 
 ```python
 from datetime import date
@@ -149,12 +149,12 @@ def test_from_config(monkeypatch):
     assert ns.DeepSeekSearchClient.from_config() is None            # 显式关闭
 ```
 
-- [ ] **Step 2: 跑测试确认失败**
+- [x] **Step 2: 跑测试确认失败**
 
 Run: `$PY -m pytest tests/test_news_sources.py -q --no-header -p no:cacheprovider`
 Expected: 收集阶段报错 `ModuleNotFoundError: No module named 'src.agents.utils.news_sources'`
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 - `news_sources.py`：`from src.config import config`，定义 `_cfg`、`NewsSearchError`、`DeepSeekSearchClient`。`session` 默认用 `requests.Session()`（由 `requests` 尊重环境代理）。
 - `search()`：`session.post(f"{base_url}/v1/tools/search", headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}, json=body, timeout=timeout)`；请求体中 `ori_question` 为 `None` 时不带该键。
@@ -162,12 +162,12 @@ Expected: 收集阶段报错 `ModuleNotFoundError: No module named 'src.agents.u
 - `from_config()`：`provider == "off"` → `None`；key 依次取 `news.search.api_key`、`DEEPSEEK_API_KEY`、`LLM_API_KEY`，都为空 → `None`；`timeout` 取 `news.search.timeout`（默认 15）。
 - 配置三处按 Interfaces 追加。
 
-- [ ] **Step 4: 跑测试确认通过**
+- [x] **Step 4: 跑测试确认通过**
 
 Run: `$PY -m pytest tests/test_news_sources.py -q --no-header -p no:cacheprovider`
 Expected: 5 passed
 
-- [ ] **Step 5: 回归 + 提交**
+- [x] **Step 5: 回归 + 提交**
 
 Run: 6 个 verify 脚本 + pytest 基线命令。
 Commit（只加这 5 个文件）: `git add src/agents/utils/news_sources.py tests/test_news_sources.py config/config.yaml .env.example src/config.py && git commit -m "feat: 新增 DeepSeek Search API 客户端与 news 配置"`
@@ -221,7 +221,7 @@ def _normalize_title(title, stock_name, code):
 - 排序：`strong → medium → weak`；同级内有日期的按日期倒序在前，`日期未知` 在最后。只保留前 `news.search.max_results` 条。
 - 缓存：`MemoryCache(max_size=200, default_ttl=_cfg("cache.expire.news_data", 1800))`，键为 `f"news:{query}:{max_results}"`；只缓存成功且非空的结果。
 
-- [ ] **Step 1: 写失败测试**（追加到 `tests/test_news_sources.py`）
+- [x] **Step 1: 写失败测试**（追加到 `tests/test_news_sources.py`）
 
 ```python
 def _hit(title, url, date_="2026-11-22T02:10:00+00:00", score=2.3, site="证券时报"):
@@ -310,24 +310,24 @@ def test_cache_hit_skips_network():
     assert len(s.calls) == 1
 ```
 
-- [ ] **Step 2: 跑测试确认失败**
+- [x] **Step 2: 跑测试确认失败**
 
 Run: `$PY -m pytest tests/test_news_sources.py -q --no-header -p no:cacheprovider`
 Expected: 共收集 14 个；Task 1 的 5 个仍通过，Task 2 新增的 9 个 FAIL / ERROR（`AttributeError: module has no attribute 'build_stock_query'` 等）
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 - 在 `news_sources.py` 中按 Interfaces 与「固定规则」实现。`lookback_days` 为 `None` 时取 `_cfg("news.search.lookback_days", 14)`，`as_of` 取 `date.today()`。
 - `client` 为 `None` 时调 `DeepSeekSearchClient.from_config()`；返回 `None` → 返回 `{"success": False, "message": "未配置新闻搜索（news.search）", "news": []}`。
 - `NewsSearchError` 在两个 `search_*` 里捕获，转成 `{"success": False, "message": str(e), "news": []}`。
 - 时区转换用标准库：`datetime.fromisoformat` 后 `astimezone(ZoneInfo("Asia/Shanghai"))`。
 
-- [ ] **Step 4: 跑测试确认通过**
+- [x] **Step 4: 跑测试确认通过**
 
 Run: `$PY -m pytest tests/test_news_sources.py -q --no-header -p no:cacheprovider`
 Expected: 14 passed
 
-- [ ] **Step 5: 回归 + 提交**
+- [x] **Step 5: 回归 + 提交**
 
 Commit: `git add src/agents/utils/news_sources.py tests/test_news_sources.py && git commit -m "feat: 新闻查询构造、噪音过滤、去重与缓存"`
 
@@ -352,7 +352,7 @@ Commit: `git add src/agents/utils/news_sources.py tests/test_news_sources.py && 
 | medium | 董事会决议、股东大会、调研活动、合同、投资、股权激励、增持、减持、季度报告、半年度报告、年度报告 |
 | low | 其余 |
 
-- [ ] **Step 1: 写失败测试**（追加）
+- [x] **Step 1: 写失败测试**（追加）
 
 ```python
 import akshare as akshare
@@ -390,22 +390,22 @@ def test_report_summary_labels_eps_year_and_trend(monkeypatch):
     assert out["attention_trend"] == "减少"
 ```
 
-- [ ] **Step 2: 跑测试确认失败**
+- [x] **Step 2: 跑测试确认失败**
 
 Run: `$PY -m pytest tests/test_news_sources.py -q --no-header -p no:cacheprovider -k "notice_priority or report_summary"`
 Expected: 2 FAIL（high 为空；`consensus_eps_year` 键不存在）
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 - `get_notice_summary`：把 `NOTICE_IMPORTANCE` 换成上面的 `(关键词, 等级)` 有序列表；`importance = next((level for kw, level in _NOTICE_RULES if kw in str(公告类型)), "low")`。`high_priority`、`medium_priority` 保持输入顺序。
 - `get_report_summary`：`consensus_eps_year` 取 `eps_cols[0]` 列名里第一个连续四位 `20xx`。`attention_trend` 改为比较「近 `days` 天」与「再往前 `days` 天」的研报数量：多 → `增加`，少 → `减少`，相等 → `持平`。
 
-- [ ] **Step 4: 跑测试确认通过**
+- [x] **Step 4: 跑测试确认通过**
 
 Run: `$PY -m pytest tests/test_news_sources.py -q --no-header -p no:cacheprovider`
 Expected: 16 passed
 
-- [ ] **Step 5: 回归 + 提交**
+- [x] **Step 5: 回归 + 提交**
 
 Commit: `git add src/agents/utils/analyst_tools.py tests/test_news_sources.py && git commit -m "fix: 公告分级改子串匹配并补充类型；研报 EPS 标注预测年份、关注度改为同期对比"`
 
@@ -428,7 +428,7 @@ Commit: `git add src/agents/utils/analyst_tools.py tests/test_news_sources.py &&
   - `_run_with_timeout(fn, timeout: float, *args, **kwargs) -> Tuple[bool, Any]`（模块级私有）：守护线程执行，超时返回 `(False, None)`。
 - 删除：`get_news_data`、`get_akshare_news_data`、`get_weibo_sentiment`、`_interpret_weibo_score`，以及旧返回键 `weibo`、`tavily_supplement`。
 
-- [ ] **Step 1: 写失败测试**（追加）
+- [x] **Step 1: 写失败测试**（追加）
 
 ```python
 import time
@@ -481,24 +481,24 @@ def test_old_sources_removed():
         assert not hasattr(at, name), name
 ```
 
-- [ ] **Step 2: 跑测试确认失败**
+- [x] **Step 2: 跑测试确认失败**
 
 Run: `$PY -m pytest tests/test_news_sources.py -q --no-header -p no:cacheprovider -k "multi_source or slow_source or unconfigured or old_sources"`
 Expected: 4 FAIL（`TypeError`：未知参数 `industry`；旧函数仍存在）
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 - 新增 `_UNSET = object()` 与 `_run_with_timeout`（守护线程，线程名带被调用函数名；超时只 `logger.warning`，不杀线程）。
 - 重写 `get_multi_source_news_data`：四个源各自经 `_run_with_timeout` 提交后再统一取结果（先全部启动、再逐个 `.result`/`join`，才能并行）；超时的源写成 `{"success": False, "message": f"{源名}获取超时（>{timeout:.0f}秒）"}`；任何异常同样落成 `success=False`。
 - **以模块方式导入**：`from src.agents.utils import news_sources`，调用处写 `news_sources.search_stock_news(...)`、`news_sources.search_industry_news(...)`、`news_sources.DeepSeekSearchClient.from_config()`。不要 `from news_sources import search_stock_news`——那样测试里对 `ns.search_stock_news` 的替换不会生效。
 - 删除四个旧函数及 `__init__.py` 里的 `get_news_data`。
 
-- [ ] **Step 4: 跑测试确认通过**
+- [x] **Step 4: 跑测试确认通过**
 
 Run: `$PY -m pytest tests/test_news_sources.py -q --no-header -p no:cacheprovider`
 Expected: 20 passed
 
-- [ ] **Step 5: 回归 + 提交**
+- [x] **Step 5: 回归 + 提交**
 
 Commit: `git add src/agents/utils/analyst_tools.py src/agents/utils/__init__.py tests/test_news_sources.py && git commit -m "refactor: 新闻聚合改用 DeepSeek Search，四源并行带超时；移除 AKShare 新闻、Tavily 兜底与微博"`
 
@@ -515,7 +515,7 @@ Commit: `git add src/agents/utils/analyst_tools.py src/agents/utils/__init__.py 
 - Consumes: Task 4 的 `get_multi_source_news_data(code, stock_name, industry, …)` 返回结构。
 - Produces: `NewsAnalyst.__init__` 签名不变（`search_tool` 形参保留但不再使用，docstring 注明「已弃用，保留兼容」）。LLM 的 JSON 输出契约里 `key_events[].source` 枚举新增 `"industry"`，其余不变。
 
-- [ ] **Step 1: 写失败测试**（追加）
+- [x] **Step 1: 写失败测试**（追加）
 
 ```python
 from tests.fakes import CapturingLLM, FakeAdapter
@@ -555,12 +555,12 @@ def test_rule_score_counts_buyback_and_ignores_weibo():
     assert NewsAnalyst("x", None)._calculate_rule_base_score(data) == 51   # 50 + 5 - 4，微博不再计分
 ```
 
-- [ ] **Step 2: 跑测试确认失败**
+- [x] **Step 2: 跑测试确认失败**
 
 Run: `$PY -m pytest tests/test_news_sources.py -q --no-header -p no:cacheprovider -k "news_analyst or rule_score"`
 Expected: 2 FAIL（prompt 无「行业动态」且含「微博」；规则分不含回购/审计项）
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 - `execute`：取 `stock_info` 后多取一个 `industry = stock_info.get("industry", "")`（`stock_name` 已有也要取 `stock_info`，仅当有 adapter）；调用改为 `get_multi_source_news_data(code=stock_code, stock_name=stock_name, industry=industry)`。
 - `_build_analysis_prompt`：新闻段之后新增行业段（标题 `## 🏭 行业动态（{industry}，近N天，{len}条）`，条目格式与新闻段一致，不显示相关性标签）；删除「Tavily补充」与「微博情绪」两段。
@@ -571,17 +571,17 @@ Expected: 2 FAIL（prompt 无「行业动态」且含「微博」；规则分不
 - 类 docstring 的数据源列表同步更新。
 - 问题清单：3.3 末尾加「已移除微博源（仅覆盖约 50 只热门股）」；3.4 末尾加「2026-11-25 复核：东方财富搜索与公告接口在当前环境可达，新闻获取失败另有原因，见下方记录」。
 
-- [ ] **Step 4: 跑测试确认通过**
+- [x] **Step 4: 跑测试确认通过**
 
 Run: `$PY -m pytest tests/test_news_sources.py -q --no-header -p no:cacheprovider`
 Expected: 24 passed
 
-- [ ] **Step 5: 全量回归**
+- [x] **Step 5: 全量回归**
 
 Run: 6 个 verify 脚本 + pytest 基线命令。
 Expected: verify 数字不变；pytest `failed ≤ 14 且 errors ≤ 12`，passed ≥ `118 + 24`。
 
-- [ ] **Step 6: 真实数据验收（2 次付费请求 ≈ ¥0.01，需用户同意）**
+- [x] **Step 6: 真实数据验收（2 次付费请求 ≈ ¥0.01，需用户同意）**
 
 Run:
 ```bash
@@ -599,7 +599,7 @@ print('研报:', d['reports'].get('count'), d['reports'].get('consensus_eps'), d
 ```
 Expected: 耗时 < 12s；`news` 与 `industry` 均 `success=True` 且 ≥ 5 条，每条都有 `publish_time`；`news` 中不含「行情走势 / 个股概览」类标题，回购相关新闻只出现一次；公告 `high` 至少含「回购」类；研报 `consensus_eps_year` 为 `"2026"`。
 
-- [ ] **Step 7: 提交**
+- [x] **Step 7: 提交**
 
 Commit: `git add src/agents/analysts/news_analyst.py docs/deep_analysis_issues_2026-11-24.md tests/test_news_sources.py && git commit -m "feat: 新闻分析师接入行业动态，移除微博与 Tavily 段；公告规则分补充回购/审计/减持"`
 

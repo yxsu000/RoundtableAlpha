@@ -12,6 +12,18 @@ import pandas as pd
 import pytest
 
 from src.agents.utils import analyst_tools as at
+from src.agents.utils import facts
+from tests.fakes import FakeAdapter
+
+TECH = {
+    "price": {"close": 417.0, "pct_change": -0.05},
+    "indicators": {
+        "ma": {"ma5": 406.42, "ma10": 435.12, "ma20": 477.52, "ma60": None},
+        "macd": {"dif": -71.9912, "dea": -76.42, "macd": 8.86, "signal": "多头运行"},
+    },
+    "trend": {"short": "up", "medium": "down", "long": "down", "strength": 20},
+    "levels": {"support": 336.16, "resistance": None},
+}
 
 
 def test_to_float_rejects_non_finite():
@@ -69,3 +81,47 @@ class _Adapter:
 
     def get_stock_daily(self, code, start_date=None, end_date=None):
         return self.df
+
+
+# ==================== Task 2: facts 提取与渲染 ====================
+
+def test_extract_and_render_technical_facts():
+    f = facts.extract_technical_facts(TECH)
+    assert f["ma60"] is None and f["macd_signal"] == "多头运行"
+    text = facts.render_facts(f)
+    assert "| DIF | -71.9912 |" in text and "| MA60 | 数据不足 |" in text
+    assert "nan" not in text.lower()
+
+
+def test_render_facts_empty_is_empty_string():
+    assert facts.render_facts({}) == ""
+
+
+def test_flow_facts_carry_chinese_position_and_window():
+    data = at.get_money_flow_data(FakeAdapter(), "000001")
+    assert data["vwap_window_days"] == 30 and data["close"] is not None
+    f = facts.extract_flow_facts(data)
+    assert f["vwap_position"] in ("上方", "下方", "附近")
+    assert "| VWAP计算窗口(自然日) | 30 |" in facts.render_facts(f)
+
+
+def test_fundamental_financial_missing_is_empty():
+    class NoFin(FakeAdapter):
+        pass  # 故意不提供 get_latest_financial
+
+    NoFin.get_latest_financial = None
+    data = at.get_fundamental_data(NoFin(), "000001")
+    assert data["financial"] == {} and data["pe"] == 18.97
+    f = facts.extract_fundamental_facts(data)
+    assert f["roe"] is None and "| ROE | 数据不足 |" in facts.render_facts(f)
+
+
+def test_fundamental_financial_present():
+    data = at.get_fundamental_data(FakeAdapter(), "000001")
+    f = facts.extract_fundamental_facts(data)
+    assert f["roe"] == 23.57 and f["report_date"] == "2026-09-30"
+    assert "| ROE | 23.57% |" in facts.render_facts(f)
+
+
+def test_merge_facts_later_wins():
+    assert facts.merge_facts({"a": 1, "b": 1}, {"b": 2}) == {"a": 1, "b": 2}

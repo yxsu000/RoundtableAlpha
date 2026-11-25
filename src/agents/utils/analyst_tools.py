@@ -251,6 +251,16 @@ def get_fundamental_data(
             else:
                 evaluation = "合理"
 
+        # 财务指标（ROE/净利率/增速等）：adapter 不支持读取失败时留空，
+        # 由上层渲染成"数据不足"，绝不允许模型用 PE/PB 反推
+        financial: Dict[str, Any] = {}
+        getter = getattr(adapter, "get_latest_financial", None)
+        if callable(getter):
+            try:
+                financial = getter(code, end_date) or {}
+            except Exception as e:
+                logger.warning(f"获取 {code} 财务指标失败: {e}")
+
         return {
             "success": True,
             "code": code,
@@ -259,6 +269,7 @@ def get_fundamental_data(
             "pb": pb,
             "circ_share": stock_info.get("circ_share"),
             "evaluation": evaluation,
+            "financial": financial,
         }
 
     except Exception as e:
@@ -363,6 +374,8 @@ def get_money_flow_data(
             "success": True,
             "code": code,
             "date": end_date,
+            "close": to_float(latest.get("close")),
+            "vwap_window_days": look_back_days,
             "volume_trend": analysis.get("volume_trend", "unknown"),
             "volume_ma_ratio": analysis.get("volume_ma_ratio"),
             "obv_trend": analysis.get("obv_trend", "unknown"),

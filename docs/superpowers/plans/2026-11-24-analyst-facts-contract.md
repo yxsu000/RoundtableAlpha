@@ -1,6 +1,6 @@
 # 分析师数值契约（问题 3.1）实施计划
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** 让深度分析里所有被下游引用的指标数值由程序生成并原样传递，LLM 只负责解读，从根上消除"MACD 读反 / VWAP 编造 / ROE 推算"这类会改变评级的数值漂移。
 
@@ -44,7 +44,7 @@
 - Produces: `to_float(value: Any) -> Optional[float]`（模块级公开函数，`analyst_tools.py`）：值为 None、NaN、inf 或无法转 float 时返回 `None`，否则返回 float。**注意与现状的差异：`0` 现在返回 `None`，改后返回 `0.0`。**
 - Produces: `_get_macd_signal` 返回值集合变为 `{金叉, 死叉, 多头运行, 空头运行, 中性, 数据不足}`；`_get_rsi_status` 与 `_get_kdj_status` 在输入非有限时返回 `数据不足`。
 
-- [ ] **Step 1: 写失败测试**（新建 `tests/test_facts.py`）
+- [x] **Step 1: 写失败测试**（新建 `tests/test_facts.py`）
 
 ```python
 import json
@@ -99,12 +99,12 @@ class _Adapter:
     def get_stock_daily(self, code, start_date=None, end_date=None): return self.df
 ```
 
-- [ ] **Step 2: 跑测试确认失败**
+- [x] **Step 2: 跑测试确认失败**
 
 Run: `$PY -m pytest tests/test_facts.py -q --no-header`
 Expected: FAIL（`to_float` 不存在；`_get_macd_signal` 返回 `空头运行`；`_get_rsi_status` 返回 `偏弱`；`ma60` 是 nan）
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 - 在 `analyst_tools.py` 顶部模块级加 `to_float`。
 - `get_technical_indicators` 120-176 行：所有 `float(latest.get(X, 0)) if latest.get(X) else None` 改为 `to_float(latest.get(X))`（`atr` 同理）。
@@ -113,12 +113,12 @@ Expected: FAIL（`to_float` 不存在；`_get_macd_signal` 返回 `空头运行`
 - `_determine_trend`：`ma5/ma10/ma20/ma60` 改用 `to_float` 读取；`ma5/ma10/ma20` 任一为 `None` 时返回与"不足 20 根"相同的 unknown 字典；`ma60` 为 `None` 时长期趋势为 `unknown`。
 - `get_technical_indicators` 返回值新增 `"bars": len(df_with_indicators)`（实际参与计算的 K 线条数，Task 2 用）。
 
-- [ ] **Step 4: 跑测试确认通过**
+- [x] **Step 4: 跑测试确认通过**
 
 Run: `$PY -m pytest tests/test_facts.py -q --no-header`
 Expected: 4 passed
 
-- [ ] **Step 5: 回归 + 提交**
+- [x] **Step 5: 回归 + 提交**
 
 Run: 全局约束里的 6 个 verify 脚本与 pytest 命令，结果等于基线。
 Commit: `git add src/agents/utils/analyst_tools.py tests/test_facts.py && git commit -m "fix: 指标提取与信号判断对 NaN 安全，缺数据不再输出看空信号"`
@@ -170,7 +170,7 @@ Commit: `git add src/agents/utils/analyst_tools.py tests/test_facts.py && git co
 
 `render_facts` 输出一张 Markdown 表 `| 指标 | 数值 |`，按上表顺序输出**存在的键**，值为 `None` 时写 `数据不足`。
 
-- [ ] **Step 1: 新建 `tests/fakes.py`**
+- [x] **Step 1: 新建 `tests/fakes.py`**
 
 ```python
 import math
@@ -215,7 +215,7 @@ class CapturingLLM:
     def chat_with_system_structured(self, **k): return None
 ```
 
-- [ ] **Step 2: 写失败测试**（追加到 `tests/test_facts.py`）
+- [x] **Step 2: 写失败测试**（追加到 `tests/test_facts.py`）
 
 ```python
 from tests.fakes import FakeAdapter
@@ -269,24 +269,24 @@ def test_merge_facts_later_wins():
     assert facts.merge_facts({"a": 1, "b": 1}, {"b": 2}) == {"a": 1, "b": 2}
 ```
 
-- [ ] **Step 3: 跑测试确认失败**
+- [x] **Step 3: 跑测试确认失败**
 
 Run: `$PY -m pytest tests/test_facts.py -q --no-header`
 Expected: 新增 6 个中除 `test_render_facts_empty_is_empty_string` 外全部 FAIL（`ModuleNotFoundError: facts`）
 
-- [ ] **Step 4: 实现**
+- [x] **Step 4: 实现**
 
 - **先确认单位**：跑 `$PY -c "from src.data.unified_data_source import UnifiedDataSource as U; print(U().get_latest_financial('300308'))"`，确认 `roe / net_margin / revenue_growth / profit_growth / debt_ratio` 是百分数（如 `23.57` 表示 23.57%）。若不是百分数，在 `_LABELS` 里改格式并在提交信息里注明。
 - 新建 `facts.py`：三个 `extract_*`、`merge_facts`、`render_facts`，口径按上表。中文映射写在模块级常量里，不要散在函数体中。
 - `get_money_flow_data`：返回值加 `"close": to_float(latest.get("close"))`、`"vwap_window_days": look_back_days`。
 - `get_fundamental_data`：`getter = getattr(adapter, "get_latest_financial", None)`，可调用时 `getter(code, end_date) or {}`，异常只 `logger.warning` 并取 `{}`；返回值加 `"financial"`。
 
-- [ ] **Step 5: 跑测试确认通过**
+- [x] **Step 5: 跑测试确认通过**
 
 Run: `$PY -m pytest tests/test_facts.py -q --no-header`
 Expected: 10 passed
 
-- [ ] **Step 6: 回归 + 提交**
+- [x] **Step 6: 回归 + 提交**
 
 Commit: `git add src/agents/utils/facts.py src/agents/utils/analyst_tools.py tests/fakes.py tests/test_facts.py && git commit -m "feat: 新增确定性指标 facts 模块（提取/合并/渲染）"`
 
@@ -304,7 +304,7 @@ Commit: `git add src/agents/utils/facts.py src/agents/utils/analyst_tools.py tes
 - Consumes: `facts.extract_*`、`facts.render_facts`（Task 2）。
 - Produces: 三个分析师的 `AgentResult.metadata` 新增 `facts: Dict[str, Any]`。`technical_report` 的 facts = `extract_technical_facts(tech_data)`；`sentiment_report` = `extract_flow_facts(money_flow_data)`；`fundamental_report` = `extract_fundamental_facts(fund_data)`。
 
-- [ ] **Step 1: 写失败测试**（追加）
+- [x] **Step 1: 写失败测试**（追加）
 
 ```python
 from tests.fakes import CapturingLLM
@@ -352,12 +352,12 @@ def test_prompt_rules_no_longer_conflict_with_data():
     assert "数据边界" in FundamentalAnalyst.SYSTEM_PROMPT
 ```
 
-- [ ] **Step 2: 跑测试确认失败**
+- [x] **Step 2: 跑测试确认失败**
 
 Run: `$PY -m pytest tests/test_facts.py -q --no-header`
 Expected: 新增 5 个 FAIL（`metadata` 无 `facts` 键 → KeyError）
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 - 三个分析师：metadata 加 `"facts": facts.extract_xxx(...)`。
 - 三个 `_build_analysis_prompt`：把手写的指标段（技术面的"## 技术指标"全部小节、资金面的"### VWAP分析"、基本面的"## 估值指标"）替换为 `render_facts(...)` 的输出，其余段落（股票信息、形态、市场统计、输出要求）不动。基本面在事实表上方加一行 `- ROE 等财务指标报告期：{report_date}`（无数据时写 `数据不足`）。
@@ -366,12 +366,12 @@ Expected: 新增 5 个 FAIL（`metadata` 无 `facts` 键 → KeyError）
 - `FundamentalAnalyst.SYSTEM_PROMPT` 的"分析要点"之前插入：
   `【数据边界】只分析下方数据中给出的指标。需要但未给出的指标（现金流、行业对比、估值历史分位等）直接写"数据不足"，禁止用 PB/PE 等已有数值推算其他指标。`
 
-- [ ] **Step 4: 跑测试确认通过**
+- [x] **Step 4: 跑测试确认通过**
 
 Run: `$PY -m pytest tests/test_facts.py -q --no-header`
 Expected: 15 passed
 
-- [ ] **Step 5: 回归 + 提交**
+- [x] **Step 5: 回归 + 提交**
 
 Commit: `git add src/agents/analysts/technical_analyst.py src/agents/analysts/sentiment_analyst.py src/agents/analysts/fundamental_analyst.py tests/test_facts.py && git commit -m "feat: 技术/情绪/基本面分析师输出确定性 facts，prompt 改用统一渲染"`
 
@@ -392,7 +392,7 @@ Commit: `git add src/agents/analysts/technical_analyst.py src/agents/analysts/se
   1. 四个键 `technical_report / fundamental_report / news_report / sentiment_report` 按此顺序各输出 `### {标题}\n{content}`；`max_chars` 给定时截断为 `content[:max_chars]...`。值为 `None`、缺失、或 content 为空时跳过。四项都没有时返回 `暂无分析师报告`。
   2. 之后把各报告 dict 的 `facts` 按 `sentiment → fundamental → technical` 顺序 `merge_facts`，非空则追加事实块（见 Step 3 的固定文案）。**事实块不参与截断。**
 
-- [ ] **Step 1: 写失败测试**（追加）
+- [x] **Step 1: 写失败测试**（追加）
 
 ```python
 from src.agents.utils.reports import format_analyst_reports
@@ -430,12 +430,12 @@ def test_verified_snapshot_removed():
     assert not hasattr(at, "build_verified_snapshot")
 ```
 
-- [ ] **Step 2: 跑测试确认失败**
+- [x] **Step 2: 跑测试确认失败**
 
 Run: `$PY -m pytest tests/test_facts.py -q --no-header`
 Expected: 新增 4 个 FAIL（`ModuleNotFoundError: reports`）
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 - 新建 `reports.py::format_analyst_reports`，行为按 Interfaces。事实块固定文案（原文照抄）：
 
@@ -449,12 +449,12 @@ Expected: 新增 4 个 FAIL（`ModuleNotFoundError: reports`）
 - `Trader`、`PortfolioManager`：删掉 `snapshot = build_verified_snapshot(...)` 段、`_build_prompt` 的 `snapshot` 形参与两行注入。构造函数签名不动。
 - 删除 `build_verified_snapshot`（含其未被使用的 `look_back_days` 形参）。
 
-- [ ] **Step 4: 跑测试确认通过**
+- [x] **Step 4: 跑测试确认通过**
 
 Run: `$PY -m pytest tests/test_facts.py -q --no-header`
 Expected: 19 passed
 
-- [ ] **Step 5: 回归 + 提交**
+- [x] **Step 5: 回归 + 提交**
 
 Commit（只加这 12 个文件）: `git add src/agents/utils/reports.py src/agents/utils/analyst_tools.py src/agents/researchers/bull_researcher.py src/agents/researchers/bear_researcher.py src/agents/researchers/research_manager.py src/agents/trader/trader.py src/agents/portfolio/portfolio_manager.py src/agents/risk/aggressive_analyst.py src/agents/risk/conservative_analyst.py src/agents/risk/neutral_analyst.py src/agents/risk/risk_manager.py tests/test_facts.py && git commit -m "refactor: 统一分析师报告格式化，确定性事实块注入全部下游 agent，移除重复快照"`
 
@@ -473,7 +473,7 @@ Commit（只加这 12 个文件）: `git add src/agents/utils/reports.py src/age
 - Produces: `facts_block(state: Dict[str, Any]) -> str`（`reports.py`）：只生成事实块，无 facts 时返回 `""`；`format_analyst_reports` 改为调用它。
 - Produces: `state["technical_report"]` 等四个键的值变为 `{"content": str, "facts": Dict[str, Any]}`（取数失败时 `facts` 为 `{}`）。阻塞路径与流式路径都经过 `_run_analysts`，一并生效。
 
-- [ ] **Step 1: 写失败测试**（追加）
+- [x] **Step 1: 写失败测试**（追加）
 
 ```python
 from unittest.mock import patch
@@ -528,28 +528,28 @@ def test_final_report_shows_snapshot():
     assert "| DIF | -71.9912 |" in tool._format_result(result, 1.0)
 ```
 
-- [ ] **Step 2: 跑测试确认失败**
+- [x] **Step 2: 跑测试确认失败**
 
 Run: `$PY -m pytest tests/test_facts.py -q --no-header`
 Expected: 新增 5 个 FAIL（`set(out)` 含 `news_report`；`facts` 键缺失；`assert_called_once_with` 不匹配；最终报告无快照）
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 - `workflow.py:274` 改为 `self.analyst_team.analyze(stock_code, stock_name=state.get("stock_name", ""), selected_analysts=selected, analysis_date=state.get("analysis_date"))`。
 - `workflow.py:288` 改为 `output[state_key] = {"content": result.content, "facts": dict(result.metadata.get("facts") or {})}`。
 - `multi_agent_analyze_tool._format_result`：在"分析师观点汇总"之后、"投资计划"之前，`block = facts_block(result)`，非空则原样输出（标题已含在块内）。
 
-- [ ] **Step 4: 跑测试确认通过**
+- [x] **Step 4: 跑测试确认通过**
 
 Run: `$PY -m pytest tests/test_facts.py -q --no-header`
 Expected: 24 passed
 
-- [ ] **Step 5: 全量回归**
+- [x] **Step 5: 全量回归**
 
 Run: 6 个 verify 脚本 + pytest 基线命令。
 Expected: verify 脚本各数字不变；pytest `failed ≤ 14 且 errors ≤ 12`，passed 增加且至少为 `89 + 24`。
 
-- [ ] **Step 6: 真实数据验收（不调 LLM）**
+- [x] **Step 6: 真实数据验收（不调 LLM）**
 
 Run:
 ```bash
@@ -564,7 +564,7 @@ print(c.prompts[0][-900:])
 ```
 Expected: 表格中出现 `MA60` 行为 `693.60`、`DIF` 行以 `-71.99` 开头、`DEA` 以 `-76.42` 开头、`MACD柱` 以 `8.86` 开头、`MACD信号` 为 `多头运行`；全文无 `nan`。（基准来自 spec 文档第五节，2026-11-24 收盘；若数据库已更新，以 `get_technical_indicators` 的输出自比对。）
 
-- [ ] **Step 7: 提交**
+- [x] **Step 7: 提交**
 
 Commit: `git add src/orchestrator/workflow.py src/conversation/tools/multi_agent_analyze_tool.py src/agents/utils/reports.py tests/test_facts.py && git commit -m "fix: 编排层保留分析师 facts，修正 AnalystTeam.analyze 传参，最终报告展示确定性快照"`
 

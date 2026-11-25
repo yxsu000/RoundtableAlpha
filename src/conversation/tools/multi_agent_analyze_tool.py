@@ -9,6 +9,7 @@ from typing import Dict, Any, Optional, List
 from datetime import datetime
 
 from src.conversation.tools.base import BaseTool, ToolResult
+from src.agents.utils.reports import facts_block
 from src.orchestrator.workflow import AnalysisWorkflow, WorkflowConfig
 from src.orchestrator.streaming import StreamingWorkflow, StreamEvent, StageStatus
 from src.orchestrator.progress_display import RichProgressDisplay, SimpleProgressDisplay
@@ -555,6 +556,11 @@ class MultiAgentAnalyzeTool(BaseTool):
 
         if not has_report:
             lines.append("\n暂无分析师报告")
+
+        # 确定性指标快照（程序计算）：报告里的数字应能在这里核对
+        block = facts_block(result)
+        if block:
+            lines.append("\n" + block)
 
         # 投资计划
         if result.get("investment_plan"):

@@ -219,3 +219,73 @@ def test_every_downstream_agent_sees_facts():
 
 def test_verified_snapshot_removed():
     assert not hasattr(at, "build_verified_snapshot")
+
+
+# ==================== Task 5: 编排层保留 facts ====================
+
+from unittest.mock import patch
+
+from src.orchestrator.workflow import AnalysisWorkflow
+from src.orchestrator.states import WorkflowConfig
+from src.conversation.tools.multi_agent_analyze_tool import MultiAgentAnalyzeTool
+
+SELECTED = ["technical", "fundamental", "sentiment"]
+
+
+def _workflow(bars=300, llm=None):
+    cfg = WorkflowConfig(
+        max_debate_rounds=1,
+        max_risk_rounds=1,
+        enable_memory=False,
+        enable_reflection=False,
+        selected_analysts=SELECTED,
+    )
+    return AnalysisWorkflow(llm_client=llm or CapturingLLM(SWAPPED), config=cfg, adapter=FakeAdapter(bars))
+
+
+def test_run_analysts_keeps_facts_and_respects_selection():
+    wf = _workflow()
+    out = wf._run_analysts({"stock_code": "000001", "stock_name": "测试股份", "analysis_date": None})
+    # 修好前：selected 被当成 stock_name 传进去，四个分析师全跑
+    assert set(out) == {"technical_report", "fundamental_report", "sentiment_report"}
+    truth = at.get_technical_indicators(FakeAdapter(), "000001")
+    assert out["technical_report"]["facts"]["dif"] == pytest.approx(truth["indicators"]["macd"]["dif"])
+    assert out["fundamental_report"]["facts"]["roe"] == 23.57
+
+
+def test_analyze_called_with_keyword_args():
+    wf = _workflow()
+    with patch.object(wf.analyst_team, "analyze", return_value={}) as spy:
+        wf._run_analysts({"stock_code": "000001", "stock_name": "测试股份", "analysis_date": "2026-11-24"})
+        spy.assert_called_once_with(
+            "000001",
+            stock_name="测试股份",
+            selected_analysts=SELECTED,
+            analysis_date="2026-11-24",
+        )
+
+
+def test_facts_survive_failed_analyst():
+    wf = _workflow(bars=5)   # 数据不足，也不能崩
+    out = wf._run_analysts({"stock_code": "000001", "stock_name": "测试股份", "analysis_date": None})
+    for report in out.values():
+        assert isinstance(report.get("facts", {}), dict)
+
+
+def test_downstream_debate_prompt_carries_true_macd():
+    wf = _workflow()
+    state = {"stock_code": "000001", "stock_name": "测试股份", "debate_state": {}}
+    state.update(wf._run_analysts(state))
+    assert state["technical_report"]["content"] == SWAPPED      # 模型确实写反了
+    wf.bull_researcher.execute(state)
+    prompt = wf.bull_researcher.llm.prompts[-1]
+    assert "| DIF |" in prompt and "唯一真相源" in prompt
+
+
+def test_final_report_shows_snapshot():
+    tool = MultiAgentAnalyzeTool(CapturingLLM(), FakeAdapter())
+    result = {
+        "stock_code": "000001",
+        "technical_report": {"content": "c", "facts": facts.extract_technical_facts(TECH)},
+    }
+    assert "| DIF | -71.9912 |" in tool._format_result(result, 1.0)

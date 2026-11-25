@@ -270,8 +270,14 @@ class AnalysisWorkflow:
         # 选择要执行的分析师
         selected = self.config.selected_analysts or ["technical", "fundamental", "news", "sentiment"]
 
-        # 并行执行分析师
-        results = self.analyst_team.analyze(stock_code, selected)
+        # 并行执行分析师（注意 analyze 的第二个位置参数是 stock_name，
+        # 之前把 selected 传在这里，导致分析师选择失效、stock_name 变成列表）
+        results = self.analyst_team.analyze(
+            stock_code,
+            stock_name=state.get("stock_name", ""),
+            selected_analysts=selected,
+            analysis_date=state.get("analysis_date"),
+        )
 
         # 转换结果格式
         mapping = {
@@ -285,7 +291,11 @@ class AnalysisWorkflow:
         for key, result in results.items():
             state_key = mapping.get(key, key)
             if isinstance(result, AgentResult):
-                output[state_key] = {"content": result.content}
+                # facts 必须带下去：下游 9 个 agent 的 prompt 都靠它拿到确定性数值
+                output[state_key] = {
+                    "content": result.content,
+                    "facts": dict(result.metadata.get("facts") or {}),
+                }
             else:
                 output[state_key] = {"content": str(result)}
 

@@ -7,11 +7,28 @@
 
 from typing import Dict, Any, List, Optional, Union
 from datetime import datetime, timedelta
+import math
+
 import pandas as pd
 
 from src.utils.logger import get_logger
 
 logger = get_logger(__name__)
+
+
+def to_float(value: Any) -> Optional[float]:
+    """把值转成有限 float；None / NaN / inf / 不可转换一律返回 None
+
+    注意：0 是合法数值（返回 0.0）。不能用 `if value` 判断，
+    否则 MACD 柱为 0、涨跌幅为 0 这类真实值会被当成缺失。
+    """
+    if value is None:
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
 
 
 def get_stock_data(
@@ -121,14 +138,15 @@ def get_technical_indicators(
             "success": True,
             "code": code,
             "date": end_date,
+            "bars": len(df_with_indicators),
             "price": {
-                "close": float(latest.get("close", 0)),
-                "open": float(latest.get("open", 0)),
-                "high": float(latest.get("high", 0)),
-                "low": float(latest.get("low", 0)),
-                "volume": float(latest.get("volume", 0)),
-                "amount": float(latest.get("amount", 0)),
-                "pct_change": float(latest.get("pct_change", 0)) if latest.get("pct_change") else None,
+                "close": to_float(latest.get("close")),
+                "open": to_float(latest.get("open")),
+                "high": to_float(latest.get("high")),
+                "low": to_float(latest.get("low")),
+                "volume": to_float(latest.get("volume")),
+                "amount": to_float(latest.get("amount")),
+                "pct_change": to_float(latest.get("pct_change")),
             },
             "indicators": {},
         }
@@ -136,44 +154,44 @@ def get_technical_indicators(
         # 提取指标数据
         if 'MA' in indicators:
             result["indicators"]["ma"] = {
-                "ma5": float(latest.get("MA5", 0)) if latest.get("MA5") else None,
-                "ma10": float(latest.get("MA10", 0)) if latest.get("MA10") else None,
-                "ma20": float(latest.get("MA20", 0)) if latest.get("MA20") else None,
-                "ma60": float(latest.get("MA60", 0)) if latest.get("MA60") else None,
+                "ma5": to_float(latest.get("MA5")),
+                "ma10": to_float(latest.get("MA10")),
+                "ma20": to_float(latest.get("MA20")),
+                "ma60": to_float(latest.get("MA60")),
             }
 
         if 'MACD' in indicators:
             result["indicators"]["macd"] = {
-                "dif": float(latest.get("DIF", 0)) if latest.get("DIF") else None,
-                "dea": float(latest.get("DEA", 0)) if latest.get("DEA") else None,
-                "macd": float(latest.get("MACD", 0)) if latest.get("MACD") else None,
+                "dif": to_float(latest.get("DIF")),
+                "dea": to_float(latest.get("DEA")),
+                "macd": to_float(latest.get("MACD")),
                 "signal": _get_macd_signal(latest, prev),
             }
 
         if 'KDJ' in indicators:
             result["indicators"]["kdj"] = {
-                "k": float(latest.get("K", 0)) if latest.get("K") else None,
-                "d": float(latest.get("D", 0)) if latest.get("D") else None,
-                "j": float(latest.get("J", 0)) if latest.get("J") else None,
+                "k": to_float(latest.get("K")),
+                "d": to_float(latest.get("D")),
+                "j": to_float(latest.get("J")),
                 "status": _get_kdj_status(latest),
             }
 
         if 'RSI' in indicators:
             result["indicators"]["rsi"] = {
-                "value": float(latest.get("RSI", 0)) if latest.get("RSI") else None,
+                "value": to_float(latest.get("RSI")),
                 "status": _get_rsi_status(latest.get("RSI")),
             }
 
         if 'BOLL' in indicators:
             result["indicators"]["boll"] = {
-                "upper": float(latest.get("BOLL_UPPER", 0)) if latest.get("BOLL_UPPER") else None,
-                "mid": float(latest.get("BOLL_MID", 0)) if latest.get("BOLL_MID") else None,
-                "lower": float(latest.get("BOLL_LOWER", 0)) if latest.get("BOLL_LOWER") else None,
+                "upper": to_float(latest.get("BOLL_UPPER")),
+                "mid": to_float(latest.get("BOLL_MID")),
+                "lower": to_float(latest.get("BOLL_LOWER")),
                 "position": _get_boll_position(latest),
             }
 
         if 'ATR' in indicators:
-            result["indicators"]["atr"] = float(latest.get("ATR", 0)) if latest.get("ATR") else None
+            result["indicators"]["atr"] = to_float(latest.get("ATR"))
 
         # 趋势判断
         result["trend"] = _determine_trend(df_with_indicators)
@@ -529,26 +547,41 @@ def _normalize_code(code: str) -> str:
 
 
 def _get_macd_signal(latest: pd.Series, prev: pd.Series) -> str:
-    """获取MACD信号"""
-    dif = latest.get("DIF", 0)
-    dea = latest.get("DEA", 0)
-    prev_dif = prev.get("DIF", 0)
-    prev_dea = prev.get("DEA", 0)
+    """获取MACD信号
 
-    if dif > dea and prev_dif <= prev_dea:
-        return "金叉"
-    elif dif < dea and prev_dif >= prev_dea:
-        return "死叉"
-    elif dif > dea:
+    返回：金叉/死叉（当日穿越）、多头运行/空头运行（状态）、中性、数据不足。
+
+    DIF/DEA 缺失或非有限时必须返回"数据不足"：此前会落进 else 分支说成
+    "空头运行"，等于用缺失数据编出一个看空结论。
+    """
+    dif = to_float(latest.get("DIF"))
+    dea = to_float(latest.get("DEA"))
+    if dif is None or dea is None:
+        return "数据不足"
+
+    prev_dif = to_float(prev.get("DIF"))
+    prev_dea = to_float(prev.get("DEA"))
+
+    if prev_dif is not None and prev_dea is not None:
+        if dif > dea and prev_dif <= prev_dea:
+            return "金叉"
+        if dif < dea and prev_dif >= prev_dea:
+            return "死叉"
+
+    if dif > dea:
         return "多头运行"
-    else:
+    if dif < dea:
         return "空头运行"
+    return "中性"
 
 
 def _get_kdj_status(latest: pd.Series) -> str:
     """获取KDJ状态"""
-    k = latest.get("K", 50)
-    j = latest.get("J", 50)
+    k = to_float(latest.get("K"))
+    j = to_float(latest.get("J"))
+
+    if k is None or j is None:
+        return "数据不足"
 
     if j > 100 or k > 80:
         return "超买"
@@ -558,10 +591,11 @@ def _get_kdj_status(latest: pd.Series) -> str:
         return "正常"
 
 
-def _get_rsi_status(rsi: float) -> str:
+def _get_rsi_status(rsi: Optional[float]) -> str:
     """获取RSI状态"""
+    rsi = to_float(rsi)
     if rsi is None:
-        return "未知"
+        return "数据不足"
     if rsi > 70:
         return "超买"
     elif rsi < 30:
@@ -594,15 +628,27 @@ def _get_boll_position(latest: pd.Series) -> str:
 
 def _determine_trend(df: pd.DataFrame) -> Dict[str, Any]:
     """判断趋势"""
+    unknown = {
+        "short": "unknown",
+        "medium": "unknown",
+        "long": "unknown",
+        "strength": 50,
+        "description": "数据不足，无法判断趋势",
+    }
+
     if len(df) < 20:
-        return {"short": "unknown", "medium": "unknown", "long": "unknown", "strength": 50}
+        return unknown
 
     latest = df.iloc[-1]
-    close = latest.get("close", 0)
-    ma5 = latest.get("MA5", 0)
-    ma10 = latest.get("MA10", 0)
-    ma20 = latest.get("MA20", 0)
-    ma60 = latest.get("MA60", 0)
+    close = to_float(latest.get("close"))
+    ma5 = to_float(latest.get("MA5"))
+    ma10 = to_float(latest.get("MA10"))
+    ma20 = to_float(latest.get("MA20"))
+    ma60 = to_float(latest.get("MA60"))
+
+    # 短/中期均线缺失时不做任何判断（NaN 比较恒为 False，会静默落到 sideways）
+    if close is None or ma5 is None or ma10 is None or ma20 is None:
+        return unknown
 
     # 短期趋势
     if ma5 > ma10:

@@ -16,7 +16,8 @@
 - **开工前先处理工作区**：当前有约 30 个文件未提交（含本计划要改的 `technical_analyst.py`、`analyst_tools.py`）。请先由用户决定是否把现状提交为一个基线提交；之后每个任务只 `git add` 该任务列出的文件，不要 `git add -A`。
 - 回归基线（任何任务结束后不得变差）：
   - `scripts/verify_units.py` 14 通过、`verify_contracts.py` 8、`verify_trend.py` 7、`verify_data.py` 8、`verify_offline.py` 14、`verify_review_fixes.py` 8，均 0 失败
-  - `$PY -m pytest tests/ -q --no-header --ignore=tests/test_debate_live.py --ignore=tests/test_workflow.py` → `14 failed / 89 passed / 12 errors`（既有问题，failed/errors 数不得增加）
+  - `$PY -m pytest tests/ -q --no-header -p no:cacheprovider --basetemp=./.pytest_tmp --ignore=tests/test_debate_live.py --ignore=tests/test_workflow.py` → `14 failed / 89 passed / 12 errors`（既有问题，failed/errors 数不得增加）
+  - **`--basetemp` 不能省**：在受限沙箱里 `/tmp/pytest-of-*` 的 `mkdir` 会被拦（`FileExistsError`），所有用 `tmp_path` 的测试会额外报 error（实测 11 个），看起来像回归。指到工作区后与基线一致。
 - 不改 `src/analysis/llm/`（死代码副本）；不改指标算法本身（`src/analysis/indicators.py`、`src/analysis/volume_price.py`）。
 - 缺失/非有限数值一律渲染为 `数据不足`，任何 prompt 中不得出现 `nan`、`None`、`NaN`。
 - 不在本计划范围（另行处理）：3.2 K 线窗口、3.3 微博接口、3.4 代理、3.5 `look_back_days` 改名、3.6 VWAP 口径调整、流式路径的辩论 history、方案 1 的输出校验器。方案 1 的去留见文末"后续"。

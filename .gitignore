@@ -107,3 +107,6 @@ results/
 *.xlsx
 *.xls
 !examples/*.csv
+
+# pytest 临时目录（沙箱下 /tmp 的 mkdir 会被拦，需用 --basetemp 指到工作区）
+.pytest_tmp/

@@ -5,6 +5,7 @@ DuckDB 客户端封装
 """
 
 import os
+import threading
 from pathlib import Path
 from typing import Any, List, Optional
 
@@ -23,6 +24,9 @@ class DuckDBClient:
     def __init__(self, db_path: str = "./data/warehouse/stock.duckdb"):
         self.db_path = db_path
         self._conn: Optional[duckdb.DuckDBPyConnection] = None
+        # DuckDBPyConnection 不是线程安全的：深度分析里 4 个分析师 + 新闻聚合共用一个客户端，
+        # 并发 execute 会让 fetchdf() 返回 None（表现为 "'NoneType' object has no attribute 'empty'"）。
+        self._lock = threading.RLock()
 
     @property
     def conn(self) -> duckdb.DuckDBPyConnection:
@@ -32,11 +36,14 @@ class DuckDBClient:
 
     def _connect(self) -> None:
         """建立连接，自动创建目录"""
-        db_dir = os.path.dirname(self.db_path)
-        if db_dir:
-            os.makedirs(db_dir, exist_ok=True)
-        self._conn = duckdb.connect(self.db_path)
-        logger.debug(f"DuckDB connected: {self.db_path}")
+        with self._lock:
+            if self._conn is not None:
+                return
+            db_dir = os.path.dirname(self.db_path)
+            if db_dir:
+                os.makedirs(db_dir, exist_ok=True)
+            self._conn = duckdb.connect(self.db_path)
+            logger.debug(f"DuckDB connected: {self.db_path}")
 
     def ensure_database(self) -> None:
         """确保所有表结构存在"""
@@ -109,23 +116,30 @@ class DuckDBClient:
 
     def execute(self, sql: str, params: Optional[List[Any]] = None) -> None:
         """执行写操作（INSERT/UPDATE/DELETE/DDL）"""
-        if params:
-            self.conn.execute(sql, params)
-        else:
-            self.conn.execute(sql)
+        with self._lock:
+            if params:
+                self.conn.execute(sql, params)
+            else:
+                self.conn.execute(sql)
 
     def query_df(self, sql: str, params: Optional[List[Any]] = None) -> pd.DataFrame:
         """执行查询，返回 DataFrame"""
-        if params:
-            return self.conn.execute(sql, params).fetchdf()
-        return self.conn.execute(sql).fetchdf()
+        with self._lock:
+            if params:
+                df = self.conn.execute(sql, params).fetchdf()
+            else:
+                df = self.conn.execute(sql).fetchdf()
+        if df is None:  # 并发把连接用坏时的兜底，给出可读的错误而不是 AttributeError
+            raise RuntimeError("DuckDB 查询未返回结果对象（可能是并发访问连接）")
+        return df
 
     def query_scalar(self, sql: str, params: Optional[List[Any]] = None) -> Any:
         """执行查询，返回单个标量值"""
-        if params:
-            result = self.conn.execute(sql, params).fetchone()
-        else:
-            result = self.conn.execute(sql).fetchone()
+        with self._lock:
+            if params:
+                result = self.conn.execute(sql, params).fetchone()
+            else:
+                result = self.conn.execute(sql).fetchone()
         return result[0] if result else None
 
     def write_dataframe(
@@ -148,16 +162,17 @@ class DuckDBClient:
         if df.empty:
             return 0
 
-        if if_exists == "replace":
-            self.conn.execute(f"DELETE FROM {table_name}")
+        with self._lock:
+            if if_exists == "replace":
+                self.conn.execute(f"DELETE FROM {table_name}")
 
-        # 使用 DuckDB 的 register + INSERT 方式写入
-        self.conn.register("_tmp_df", df)
-        columns = ", ".join(df.columns.tolist())
-        self.conn.execute(
-            f"INSERT INTO {table_name} ({columns}) SELECT {columns} FROM _tmp_df"
-        )
-        self.conn.unregister("_tmp_df")
+            # 使用 DuckDB 的 register + INSERT 方式写入
+            self.conn.register("_tmp_df", df)
+            columns = ", ".join(df.columns.tolist())
+            self.conn.execute(
+                f"INSERT INTO {table_name} ({columns}) SELECT {columns} FROM _tmp_df"
+            )
+            self.conn.unregister("_tmp_df")
 
         return len(df)
 

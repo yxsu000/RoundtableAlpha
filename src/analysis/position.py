@@ -295,7 +295,9 @@ class PositionAnalyzer:
                 continue
 
             weight = p.market_value / total_value
-            stock_returns = df.set_index("trade_date")["close"].pct_change()
+            # 日K表的日期列是 date（trade_date 只存在于估值表），做兼容兜底
+            date_col = "date" if "date" in df.columns else "trade_date"
+            stock_returns = df.set_index(date_col)["close"].pct_change()
             returns_dict[p.code] = stock_returns * weight
 
         if not returns_dict:
@@ -311,18 +313,42 @@ class PositionAnalyzer:
         # 基准收益率
         benchmark_returns = None
         if benchmark_data is not None and not benchmark_data.empty:
-            bm = benchmark_data.set_index("trade_date")
-            benchmark_returns = bm["close"].pct_change().dropna()
-            # 对齐索引
+            bm_date_col = "date" if "date" in benchmark_data.columns else "trade_date"
+            if "close" not in benchmark_data.columns:
+                logger.warning("基准数据缺少 close 列，跳过超额收益计算")
+            else:
+                bm = benchmark_data.set_index(bm_date_col)
+                benchmark_returns = bm["close"].pct_change().dropna()
+
+        # 基础指标（收益/回撤/波动/夏普/胜率）一律用**完整组合序列**。
+        # 之前把组合截断到与基准的交集，一旦基准数据落后（指数表可能长时间不更新），
+        # 回撤与年化收益会悄悄只算到旧日期，却仍按"整段区间"呈现。
+        metrics = self.calculate_metrics(portfolio_returns)
+
+        # 只有基准相对指标才使用交集区间
+        if benchmark_returns is not None and len(benchmark_returns) >= 2:
             common_idx = portfolio_returns.index.intersection(benchmark_returns.index)
             if len(common_idx) >= 2:
-                portfolio_returns = portfolio_returns.loc[common_idx]
-                benchmark_returns = benchmark_returns.loc[common_idx]
-            else:
-                benchmark_returns = None
+                rel = self.calculate_metrics(
+                    portfolio_returns.loc[common_idx],
+                    benchmark_returns.loc[common_idx],
+                )
+                for key in ("excess_return", "tracking_error", "information_ratio"):
+                    if key in rel:
+                        metrics[key] = rel[key]
 
-        # 调用已有方法计算指标
-        metrics = self.calculate_metrics(portfolio_returns, benchmark_returns)
+                metrics["portfolio_days"] = int(len(portfolio_returns))
+                metrics["benchmark_days"] = int(len(common_idx))
+                uncovered = int(len(portfolio_returns) - len(common_idx))
+                if uncovered > 0:
+                    metrics["uncovered_days"] = uncovered
+                    logger.warning(
+                        f"基准仅覆盖 {len(common_idx)}/{len(portfolio_returns)} 个交易日，"
+                        f"超额收益不含最近 {uncovered} 天"
+                        f"（基准最新 {common_idx.max():%Y-%m-%d}）"
+                    )
+            else:
+                logger.warning("基准与组合无重叠交易日，跳过超额收益计算")
 
         # 附加风险等级评估
         metrics["risk_level"] = self._assess_risk_level(metrics)

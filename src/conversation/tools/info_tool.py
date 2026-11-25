@@ -7,6 +7,8 @@
 
 from typing import Dict, Any, Optional
 
+import pandas as pd
+
 from src.conversation.tools.base import BaseTool, ToolResult
 from src.utils.logger import get_logger
 
@@ -144,7 +146,8 @@ class StockInfoTool(BaseTool):
 
         lines.append(f"\n【价格】")
         lines.append(f"  最新价: {close:.2f}元")
-        lines.append(f"  涨跌幅: {pct_change*100:+.2f}%")
+        # pct_change 来自 fact_stock_daily，本身已是百分数（20.02 表示 +20.02%）
+        lines.append(f"  涨跌幅: {pct_change:+.2f}%")
         lines.append(f"  今日区间: {low:.2f} - {high:.2f}元")
         lines.append(f"  开盘价: {open_price:.2f}元")
 
@@ -154,12 +157,15 @@ class StockInfoTool(BaseTool):
         turnover = latest.get("turnover_rate", latest.get("turnover", 0))
 
         lines.append(f"\n【成交】")
-        if volume:
-            lines.append(f"  成交量: {volume/10000:.2f}万手")
-        if amount:
+        # NaN 的布尔值为 True，直接 `if volume` 会把缺失数据显示成 "nan万手"
+        if volume and not pd.isna(volume):
+            # volume 单位是股，1 手 = 100 股
+            lines.append(f"  成交量: {volume/1e6:.2f}万手")
+        if amount and not pd.isna(amount):
             lines.append(f"  成交额: {amount/100000000:.2f}亿")
-        if turnover:
-            lines.append(f"  换手率: {turnover:.2f}%")
+        if turnover and not pd.isna(turnover):
+            # turnover 是小数比率（0.0024 = 0.24%）
+            lines.append(f"  换手率: {turnover*100:.2f}%")
 
         # 估值信息
         pe = info.get("pe") or latest.get("pe")

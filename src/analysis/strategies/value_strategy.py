@@ -222,9 +222,13 @@ class HighDividendStrategy(ValueStrategy):
     筛选高股息率股票
     """
 
-    def __init__(self, dividend_yield_min: float = 0.03):
+    def __init__(self, dividend_yield_min: float = 3.0):
+        """
+        Args:
+            dividend_yield_min: 股息率下限，单位百分数（3.0 表示 3%）
+        """
         super().__init__(
             dividend_yield_min=dividend_yield_min,
             name="HighDividendStrategy",
-            description=f"高股息策略，筛选股息率高于{dividend_yield_min*100}%的股票"
+            description=f"高股息策略，筛选股息率高于{dividend_yield_min}%的股票"
         )

@@ -6,7 +6,7 @@ DuckDB 数仓适配器
 """
 
 from datetime import date, datetime
-from typing import Any, Dict, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 import pandas as pd
 
@@ -55,6 +55,98 @@ class DuckDBWarehouseAdapter:
         sql += " ORDER BY date"
         df = self.client.query_df(sql, params)
 
+        if not df.empty:
+            df["date"] = pd.to_datetime(df["date"])
+        return df
+
+    def get_stocks_daily(
+        self,
+        codes: List[str],
+        start_date: Optional[Union[str, date]] = None,
+        end_date: Optional[Union[str, date]] = None,
+    ) -> Dict[str, pd.DataFrame]:
+        """
+        批量获取多只股票日K（一次 SQL，按 code 分组返回）
+
+        Args:
+            codes: 股票代码列表
+            start_date: 起始日期
+            end_date: 结束日期
+
+        Returns:
+            {code: DataFrame}，只包含有数据的股票
+        """
+        if not codes:
+            return {}
+
+        # 单个字符串会被下面的推导式逐字符迭代，'600519' 会变成
+        # 6 个单字符再 zfill 成 000006/000000… → 返回完全无关的股票。
+        if isinstance(codes, str):
+            codes = [codes]
+
+        # 去重，避免 IN 列表里出现重复占位符
+        normalized = list(dict.fromkeys(str(c).zfill(6) for c in codes))
+        placeholders = ",".join("?" * len(normalized))
+        sql = f"SELECT * FROM fact_stock_daily WHERE code IN ({placeholders})"
+        params: List[Any] = list(normalized)
+
+        if start_date:
+            sql += " AND date >= ?"
+            params.append(str(start_date))
+        if end_date:
+            sql += " AND date <= ?"
+            params.append(str(end_date))
+
+        sql += " ORDER BY code, date"
+        df = self.client.query_df(sql, params)
+
+        if df.empty:
+            return {}
+
+        df["date"] = pd.to_datetime(df["date"])
+        return {
+            str(code): group.reset_index(drop=True)
+            for code, group in df.groupby("code", sort=False)
+        }
+
+    def get_market_history(
+        self,
+        days: int = 120,
+        codes: Optional[List[str]] = None,
+    ) -> pd.DataFrame:
+        """
+        获取全市场（或指定股票池）近 N 个自然日的日K长表
+
+        供趋势类策略计算 MA / MACD 等需要时间序列的指标使用。
+        `get_market_daily` 只返回单日截面，不足以计算任何均线。
+
+        Args:
+            days: 回溯自然日数（120 日约等于 80 个交易日，足以支撑 MA60）
+            codes: 限定股票池；None 表示全市场
+
+        Returns:
+            长表 DataFrame[code, date, open, high, low, close, volume, amount, pct_change, turnover]
+        """
+        where = [
+            "date >= (SELECT MAX(date) FROM fact_stock_daily) - INTERVAL (?) DAY"
+        ]
+        params: List[Any] = [int(days)]
+
+        if codes:
+            # 同 get_stocks_daily：单个字符串必须包成列表，否则会被逐字符迭代
+            if isinstance(codes, str):
+                codes = [codes]
+            normalized = list(dict.fromkeys(str(c).zfill(6) for c in codes))
+            placeholders = ",".join("?" * len(normalized))
+            where.append(f"code IN ({placeholders})")
+            params.extend(normalized)
+
+        sql = (
+            "SELECT code, date, open, high, low, close, volume, amount, pct_change, turnover "
+            "FROM fact_stock_daily WHERE " + " AND ".join(where) + " ORDER BY code, date"
+        )
+
+        df = self.client.query_df(sql, params)
         if not df.empty:
             df["date"] = pd.to_datetime(df["date"])
         return df
@@ -117,6 +209,41 @@ class DuckDBWarehouseAdapter:
 
         return info
 
+    def get_latest_financial(self, code: str, as_of: Any = None) -> Dict[str, Any]:
+        """
+        取最近一期财务指标
+
+        Args:
+            code: 股票代码
+            as_of: 只取该日期或之前发布的报告期（None 表示最新）
+
+        Returns:
+            {roe, net_margin, revenue_growth, profit_growth, debt_ratio, report_date}
+            无数据时返回 {}
+        """
+        code = str(code).zfill(6)
+        sql = (
+            "SELECT roe, net_margin, revenue_growth, profit_growth, debt_ratio, report_date "
+            "FROM fact_financial_indicator WHERE code = ?"
+        )
+        params: List[Any] = [code]
+        if as_of:
+            sql += " AND report_date <= ?"
+            params.append(str(as_of))
+        sql += " ORDER BY report_date DESC LIMIT 1"
+
+        try:
+            df = self.client.query_df(sql, params)
+        except Exception as e:
+            logger.debug(f"读取 {code} 财务指标失败: {e}")
+            return {}
+
+        if df.empty:
+            return {}
+
+        row = df.iloc[0].to_dict()
+        return {k: v for k, v in row.items() if not pd.isna(v)}
+
     def get_latest_trading_date(self) -> Optional[date]:
         """获取数仓中最新交易日"""
         result = self.client.query_scalar(
@@ -135,7 +262,21 @@ class DuckDBWarehouseAdapter:
         )
 
     def get_market_daily(self, target_date: Any = None) -> pd.DataFrame:
-        """获取某日全市场行情"""
+        """
+        获取某日全市场行情（含行业、当日最近 PE/PB 与最近一期财务指标）
+
+        估值与财务均用 ASOF JOIN 取"该日期或之前最近一条"记录，
+        避免这两张表只有部分日期（或只有季度粒度）时整列变 NULL。
+
+        财务侧额外加了一段**披露滞后近似**：财报的 report_date 是报告期末，
+        真实披露通常晚 1~4 个月。若直接用 report_date 做 ASOF，等于在报告期
+        结束当天就"看到"了财报（未来函数）。由于表里没有真实披露日字段，
+        这里按报告类型取法定披露截止期做近似（年报 +120 天、半年报 +62 天、
+        一/三季报 +45 天）。做回测时应替换为真实披露日。
+
+        财务指标（roe / revenue_growth / profit_growth）是成长策略与综合策略的
+        必需输入；缺了它们，成长维度会静默退化为默认分。
+        """
         if target_date is None:
             target_date = self.get_latest_trading_date()
         if target_date is None:
@@ -143,9 +284,20 @@ class DuckDBWarehouseAdapter:
 
         df = self.client.query_df(
             """
-            SELECT d.code, d.name, f.close, f.pct_change, f.volume, f.amount, f.turnover
+            SELECT d.code, d.name, d.industry,
+                   f.close, f.pct_change, f.volume, f.amount, f.turnover,
+                   v.pe, v.pb,
+                   fi.roe, fi.revenue_growth, fi.profit_growth, fi.debt_ratio
             FROM fact_stock_daily f
             JOIN dim_stock d ON f.code = d.code
+            ASOF LEFT JOIN fact_stock_valuation v
+                 ON f.code = v.code AND v.source = 'baidu_ttm' AND f.date >= v.trade_date
+            ASOF LEFT JOIN fact_financial_indicator fi
+                 ON f.code = fi.code
+                AND f.date >= fi.report_date + INTERVAL (
+                        CASE WHEN month(fi.report_date) = 12 THEN 120
+                             WHEN month(fi.report_date) = 6  THEN 62
+                             ELSE 45 END) DAY
             WHERE f.date = ?
             ORDER BY f.pct_change DESC
             """,

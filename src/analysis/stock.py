@@ -312,6 +312,7 @@ class StockAnalyzer:
             "pe": financial_data.get("PE"),
             "pb": financial_data.get("PB"),
             "roe": financial_data.get("ROE"),
+            "roe_annualized": financial_data.get("ROE_annualized"),
             "net_profit_margin": financial_data.get("net_profit_margin"),
             "revenue_growth": financial_data.get("revenue_growth"),
             "profit_growth": financial_data.get("profit_growth"),
@@ -724,14 +725,19 @@ class StockAnalyzer:
 
             pe = fundamental.get("pe")
             pb = fundamental.get("pb")
+            # 优先用年化 ROE：财报的 roe 是报告期累计值（三季报只含 9 个月），
+            # 直接比 15% 的年化阈值会系统性偏低
             roe = fundamental.get("roe")
+            roe_annualized = fundamental.get("roe_annualized")
+            comparable_roe = roe_annualized if roe_annualized is not None else roe
 
             if pe and pe < 20:
                 fund_score += 15
             elif pe and pe > 50:
                 fund_score -= 10
 
-            if roe and roe > 0.15:
+            # ROE 单位是百分数（12.3 表示 12.3%），年化阈值 15%
+            if comparable_roe and comparable_roe > 15:
                 fund_score += 15
 
             scores["fundamental_score"] = max(0, min(100, fund_score))

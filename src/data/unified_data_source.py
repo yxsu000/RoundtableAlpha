@@ -7,7 +7,7 @@
 
 import time
 from datetime import date, datetime
-from typing import Any, Dict, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 import pandas as pd
 
@@ -112,6 +112,40 @@ class UnifiedDataSource:
         self._stats["misses"] += 1
         return pd.DataFrame()
 
+    def get_stocks_daily(
+        self,
+        codes: List[str],
+        start_date: Optional[Union[str, date]] = None,
+        end_date: Optional[Union[str, date]] = None,
+    ) -> Dict[str, pd.DataFrame]:
+        """
+        批量获取多只股票日K
+
+        Returns:
+            {code: DataFrame}，按 code 分组；DuckDB 不可用时逐只走降级路径
+        """
+        if not codes:
+            return {}
+
+        if self.duckdb_available:
+            try:
+                data = self.duckdb.get_stocks_daily(codes, start_date, end_date)
+                if data:
+                    self._stats["duckdb_hits"] += 1
+                    return data
+            except Exception as e:
+                logger.warning(f"DuckDB 批量取日K失败，降级逐只获取: {e}")
+
+        result: Dict[str, pd.DataFrame] = {}
+        for code in codes:
+            try:
+                df = self.get_stock_daily(code, start_date, end_date)
+                if not df.empty:
+                    result[str(code).zfill(6)] = df
+            except Exception as e:
+                logger.debug(f"批量降级获取 {code} 失败: {e}")
+        return result
+
     def get_stock_info(self, code: str, date_: Any = None) -> Dict[str, Any]:
         """
         获取股票信息（DuckDB 为基础，AKShare 仅补充缺失字段）
@@ -151,6 +185,26 @@ class UnifiedDataSource:
 
         info.setdefault("code", code)
         return info if info else {"code": code}
+
+    def get_market_history(
+        self,
+        days: int = 120,
+        codes: Optional[List[str]] = None,
+    ) -> pd.DataFrame:
+        """
+        获取近 N 个自然日的日K长表（趋势类策略用）
+
+        DuckDB 不可用时返回空表 —— 均线类指标无法用网络单点数据拼出。
+        """
+        if self.duckdb_available:
+            try:
+                df = self.duckdb.get_market_history(days=days, codes=codes)
+                if not df.empty:
+                    self._stats["duckdb_hits"] += 1
+                return df
+            except Exception as e:
+                logger.warning(f"获取历史行情失败: {e}")
+        return pd.DataFrame()
 
     def get_index_daily(
         self,
@@ -252,17 +306,52 @@ class UnifiedDataSource:
         daily = self.get_stock_daily(code, start_date, end_date)
         info = self.get_stock_info(code)
 
-        financial_data = {}
+        financial_data: Dict[str, Any] = {}
         if info.get("pe"):
             financial_data["PE"] = info["pe"]
         if info.get("pb"):
             financial_data["PB"] = info["pb"]
+
+        # 补财务指标。stock.py 的 _analyze_fundamental 读的是 ROE / revenue_growth 等，
+        # 之前只填了 PE/PB，导致 roe>15 的加分、成长策略的成长维度全部空转。
+        fin = self.get_latest_financial(code)
+        if fin:
+            mapping = {
+                "roe": "ROE",
+                "net_margin": "net_profit_margin",
+                "revenue_growth": "revenue_growth",
+                "profit_growth": "profit_growth",
+                "debt_ratio": "debt_ratio",
+            }
+            for src_key, dst_key in mapping.items():
+                value = fin.get(src_key)
+                if value is not None:
+                    financial_data[dst_key] = value
+
+            # 财报 ROE 是报告期累计值（三季报 = 前 9 个月），直接与年化阈值比较会系统性偏低。
+            # 额外给一个按月份折算的年化 ROE，供评分使用。
+            roe = fin.get("roe")
+            report_date = fin.get("report_date")
+            if roe is not None and report_date is not None:
+                months = {3: 3, 6: 6, 9: 9, 12: 12}.get(
+                    getattr(report_date, "month", 12), 12
+                )
+                financial_data["ROE_annualized"] = round(roe * 12 / months, 2)
 
         return {
             "daily_data": daily,
             "stock_info": info,
             "financial_data": financial_data,
         }
+
+    def get_latest_financial(self, code: str, as_of: Any = None) -> Dict[str, Any]:
+        """取最近一期财务指标；DuckDB 不可用时返回空字典"""
+        if self.duckdb_available:
+            try:
+                return self.duckdb.get_latest_financial(code, as_of)
+            except Exception as e:
+                logger.debug(f"读取 {code} 财务指标失败: {e}")
+        return {}
 
     def get_data_for_market_analyzer(
         self, start_date: Any = None, end_date: Any = None

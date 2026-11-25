@@ -52,6 +52,59 @@ except Exception as e:
     sys.exit(1)
 
 
+def check_llm_health(llm, label: str = "LLM") -> bool:
+    """
+    启动时轻量自检 LLM 是否可用
+
+    不做完整对话，只发一次极短请求。失败时打印明确提示，
+    让用户在提问之前就知道哪些功能不可用。
+    """
+    if llm is None:
+        print(f"[警告] 未配置 {label}，相关功能不可用")
+        return False
+    try:
+        # 超时由客户端控制（config.yaml 的 llm.*.timeout），这里只做一次极短探活
+        llm.chat_with_system(system_prompt="只回复OK", user_message="OK")
+        thinking = getattr(llm, "thinking", None)
+        print(f"[检查] {label} 连通正常（model={getattr(llm, 'model', '?')}, thinking={thinking}）")
+        return True
+    except Exception as e:
+        from src.utils.llm_error import llm_error_hint
+
+        err = f"{type(e).__name__}: {e}"
+        print(f"[警告] {label} 不可用 —— {llm_error_hint(e)}")
+        print(f"        {err[:160]}")
+        return False
+
+
+print("正在检查 LLM 连通性...")
+_llm_ok = check_llm_health(quick_llm, "Quick 模型")
+_deep_ok = check_llm_health(deep_llm, "Deep 模型") if deep_llm is not None else False
+
+if not _llm_ok:
+    print()
+    print("!" * 80)
+    print("  当前 LLM 不可用，以下功能受限：")
+    print("    - 深度分析（多智能体）、开放式追问、新闻分析")
+    print("  以下功能仍可正常使用（纯量化引擎，不依赖 LLM）：")
+    print("    - 个股分析：分析 600036 / 分析平安银行")
+    print("    - 选股筛选：找几只低估值的银行股")
+    print("    - 股票对比：对比 600036 和 000001")
+    print("    - 大盘概览：今天大盘怎么样")
+    print("!" * 80)
+    print()
+    # 无 LLM 时仍继续运行，保证离线功能可用
+elif not _deep_ok:
+    # quick 通了但 deep 不通：深度分析会在最后一步失败，提前说清楚
+    print()
+    print("!" * 80)
+    print("  Deep 模型不可用：'深度分析' 会在研究经理/组合经理环节失败。")
+    print("  其余功能（个股分析、选股、对比、大盘、深度分析以外的多轮追问）可正常使用。")
+    print("!" * 80)
+    print()
+
+
+
 def print_help():
     """打印帮助信息"""
     print("\n" + "=" * 60)

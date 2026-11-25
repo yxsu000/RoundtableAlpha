@@ -95,9 +95,8 @@ class PortfolioAnalyzeTool(BaseTool):
             price_data = self.adapter.get_stocks_daily(codes, start_date, end_date)
 
             # 获取基准数据
-            benchmark_data = self.adapter.get_stock_daily(
-                "000300", start_date, end_date
-            )
+            # 注意：000300 等指数只存在于 fact_index_daily，用 get_stock_daily 会拿到空表
+            benchmark_data = self._get_benchmark_data(start_date, end_date)
 
             # 更新持仓的当前价格
             for pos in positions:
@@ -128,6 +127,30 @@ class PortfolioAnalyzeTool(BaseTool):
         except Exception as e:
             logger.error(f"持仓分析失败: {e}", exc_info=True)
             return ToolResult(success=False, message=f"持仓分析过程中出错: {str(e)}")
+
+    def _get_benchmark_data(self, start_date, end_date):
+        """
+        获取基准指数日K
+
+        000300 只存在于 fact_index_daily，必须走 get_index_daily；
+        get_index_daily 失败时再退回 get_stock_daily（兼容未来指数入日K表的情况）。
+        """
+        benchmark = None
+        try:
+            benchmark = self.adapter.get_index_daily("000300", start_date, end_date)
+        except Exception as e:
+            logger.debug(f"基准指数取数失败: {e}")
+
+        if benchmark is None or benchmark.empty:
+            try:
+                benchmark = self.adapter.get_stock_daily("000300", start_date, end_date)
+            except Exception as e:
+                logger.debug(f"基准指数兜底取数失败: {e}")
+
+        if benchmark is None or benchmark.empty:
+            logger.warning("未获取到基准指数 000300 数据，将跳过超额收益计算")
+
+        return benchmark
 
     def _normalize_positions(self, positions: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """规范化持仓数据"""
@@ -207,6 +230,19 @@ class PortfolioAnalyzeTool(BaseTool):
                 lines.append(f"  跟踪误差: {risk['tracking_error']*100:.2f}%")
             if "information_ratio" in risk:
                 lines.append(f"  信息比率: {risk['information_ratio']:.3f}")
+
+            # 基准覆盖度：基准数据可能短于组合区间，必须显式告知，
+            # 否则用户会把"只算到半年前"的超额收益当成整段结论
+            portfolio_days = risk.get("portfolio_days")
+            benchmark_days = risk.get("benchmark_days")
+            if portfolio_days and benchmark_days:
+                if risk.get("uncovered_days"):
+                    lines.append(
+                        f"  [提示] 超额收益仅基于 {benchmark_days}/{portfolio_days} 个交易日，"
+                        f"最近 {risk['uncovered_days']} 天基准数据缺失"
+                    )
+                else:
+                    lines.append(f"  基准覆盖: {benchmark_days}/{portfolio_days} 个交易日")
 
             # 综合风险等级
             if "risk_level" in risk:

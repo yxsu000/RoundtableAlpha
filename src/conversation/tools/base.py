@@ -136,6 +136,10 @@ class BaseTool(ABC):
         # 检查参数类型
         for param, value in kwargs.items():
             if param in properties:
+                # 可选参数允许显式传 None（表示不启用该过滤条件），
+                # 否则调用方想表达"不限定"时会被误判为类型错误
+                if value is None and param not in required:
+                    continue
                 expected_type = properties[param].get("type")
                 if expected_type and not self._check_type(value, expected_type):
                     return False, f"参数 {param} 类型错误，期望 {expected_type}"

@@ -42,6 +42,10 @@ class ScreenStocksTool(BaseTool):
         "combined": ("综合策略", CombinedStrategy),
     }
 
+    # 需要历史日K序列才能算指标的策略（其余策略走单日截面的轻路径）
+    # combined（综合策略）内部含趋势评分，同样需要 MA/MACD 列，否则该维度静默失效
+    HISTORY_STRATEGIES = {"trend", "ma", "macd", "combined"}
+
     def __init__(self, adapter: Any, llm_client=None):
         """
         初始化工具
@@ -132,6 +136,31 @@ class ScreenStocksTool(BaseTool):
             if market_data.empty:
                 return ToolResult(success=False, message="无法获取市场数据")
 
+            # 如果指定了板块，先把股票池收敛到该板块。
+            # 必须在策略筛选之前做：否则策略可能从全市场选出前 N 只，
+            # 其中一只银行股都没有，再过滤板块就必然为空。
+            sector_applied = False
+            if sector:
+                restricted = self._filter_by_sector(market_data, sector)
+                if restricted.empty:
+                    return ToolResult(
+                        success=True,
+                        display_text=f"未找到【{sector}板块】的股票，请检查板块名称。"
+                    )
+                market_data = restricted
+                sector_applied = True
+                logger.info(f"股票池已收敛到【{sector}】: {len(market_data)} 只")
+
+            # 趋势类策略需要每股历史序列算 MA/MACD，单日截面算不出来，
+            # 因此在筛选前补挂技术指标（重路径）。
+            if strategy in self.HISTORY_STRATEGIES:
+                market_data = self._attach_technical_indicators(market_data)
+                if market_data.empty:
+                    return ToolResult(
+                        success=False,
+                        message="无法获取足够的历史行情用于计算技术指标（趋势策略需要日K序列）",
+                    )
+
             # 创建策略实例
             strategy_instance = self._create_strategy(strategy, pe_max, pb_max)
 
@@ -139,13 +168,14 @@ class ScreenStocksTool(BaseTool):
             result = self.screener.screen(strategy_instance, market_data)
 
             if result.empty:
+                hint = "建议放宽筛选条件。" if not sector else f"建议放宽【{sector}板块】内的筛选条件。"
                 return ToolResult(
                     success=True,
-                    display_text="未找到符合条件的股票，建议放宽筛选条件。"
+                    display_text=f"未找到符合条件的股票，{hint}"
                 )
 
-            # 如果指定了板块，使用LLM过滤
-            if sector and self.llm:
+            # 兜底：板块未在股票池阶段生效时，再对结果集过滤一次
+            if sector and not sector_applied:
                 result = self._filter_by_sector(result, sector)
                 if result.empty:
                     return ToolResult(
@@ -181,12 +211,20 @@ class ScreenStocksTool(BaseTool):
             return ToolResult(success=False, message=f"选股过程中出错: {str(e)}")
 
     def _get_market_data(self) -> pd.DataFrame:
-        """获取市场数据"""
+        """
+        获取市场数据
+
+        注意：UnifiedDataSource 与 DuckDBWarehouseAdapter 的签名是
+        get_market_daily(target_date=None)，不是 date=。早期版本传 date= 会抛
+        TypeError 并被吞掉，导致选股功能静默返回空结果。
+        """
         try:
-            # 获取最新交易日的数据
             latest_date = self.adapter.get_latest_trading_date()
-            market_data = self.adapter.get_market_daily(date=latest_date)
-            return market_data
+            try:
+                return self.adapter.get_market_daily(target_date=latest_date)
+            except TypeError:
+                # 兼容自定义 adapter 的旧签名
+                return self.adapter.get_market_daily(latest_date)
         except Exception as e:
             logger.error(f"获取市场数据失败: {e}")
             return pd.DataFrame()
@@ -230,7 +268,7 @@ class ScreenStocksTool(BaseTool):
 
         for i, (idx, row) in enumerate(result.iterrows(), 1):
             name = row.get("name", "")
-            code = row.get("symbol", idx)
+            code = row.get("code", idx)
             score = row.get("strategy_score", row.get("combined_score", 0))
 
             # 基本信息
@@ -244,7 +282,8 @@ class ScreenStocksTool(BaseTool):
             pb_str = f"{pb:.2f}" if isinstance(pb, (int, float)) else str(pb)
 
             lines.append(f"{i}. {name}({code})")
-            lines.append(f"   价格: {close:.2f}元 | 涨跌: {pct_change*100:+.2f}%")
+            # pct_change 本身已是百分数（20.02 表示 +20.02%），不要再乘 100
+            lines.append(f"   价格: {close:.2f}元 | 涨跌: {pct_change:+.2f}%")
             lines.append(f"   PE: {pe_str} | PB: {pb_str}")
             if score:
                 lines.append(f"   评分: {score:.1f}分")
@@ -260,7 +299,7 @@ class ScreenStocksTool(BaseTool):
         stocks = []
         for idx, row in result.iterrows():
             stocks.append({
-                "code": row.get("symbol", idx),
+                "code": row.get("code", idx),
                 "name": row.get("name", ""),
                 "score": row.get("strategy_score", row.get("combined_score", 0))
             })
@@ -298,9 +337,90 @@ class ScreenStocksTool(BaseTool):
                  "华友钴业", "天齐锂业", "赣锋锂业", "北方稀土", "盛和资源"],
     }
 
+    def _attach_technical_indicators(
+        self, market_data: pd.DataFrame, days: int = 250
+    ) -> pd.DataFrame:
+        """
+        给单日截面补挂技术指标列（MA5/MA10/MA20/MA60/DIF/DEA/MACD/KDJ/RSI/BOLL）
+
+        做法：
+        1. 取市场数据中所有股票近 N 个自然日的日K长表
+        2. 按 code 分组算指标，只保留每只股票最后一行
+        3. 把指标列 merge 回截面（截面的 close/pe/pb 等保持权威，不被历史行覆盖）
+
+        Args:
+            market_data: 单日截面（需含 code 列）
+            days: 回溯自然日数
+
+        Returns:
+            附挂技术指标的截面；历史数据不足时返回原截面
+        """
+        if market_data.empty or "code" not in market_data.columns:
+            return market_data
+
+        codes = market_data["code"].astype(str).str.zfill(6).unique().tolist()
+
+        try:
+            history = self.adapter.get_market_history(days=days, codes=codes)
+        except Exception as e:
+            logger.warning(f"获取历史行情失败，趋势策略将无法计算指标: {e}")
+            return market_data.iloc[0:0]
+
+        if history is None or history.empty:
+            logger.warning("历史行情为空，趋势策略将无法计算指标")
+            return market_data.iloc[0:0]
+
+        # 按股票分组计算指标 → 每股最后一行
+        from src.analysis.indicators import TechnicalIndicators
+
+        frames = []
+        for code, group in history.groupby("code", sort=False):
+            if len(group) < 20:      # 少于 20 根 K 线算不出 MA20，直接跳过
+                continue
+            g = group.sort_values("date").copy()
+            g = TechnicalIndicators.add_all_indicators(g)
+            frames.append(g.iloc[[-1]])
+
+        if not frames:
+            logger.warning("没有股票具备足够历史数据（需 ≥20 个交易日）")
+            return market_data.iloc[0:0]
+
+        indicator_df = pd.concat(frames, ignore_index=True)
+
+        # 只取指标列，避免覆盖截面里的 close/volume 等权威字段
+        base_cols = {"code", "date", "open", "high", "low", "close",
+                     "volume", "amount", "pct_change", "turnover"}
+        indicator_cols = [c for c in indicator_df.columns if c not in base_cols]
+        indicator_df = indicator_df[["code"] + indicator_cols]
+        indicator_df["code"] = indicator_df["code"].astype(str).str.zfill(6)
+
+        merged = market_data.copy()
+        merged["code"] = merged["code"].astype(str).str.zfill(6)
+        # 用 left 而不是 inner：历史不足的股票（次新股/长期停牌）只是算不出指标，
+        # 不该被从股票池里删掉 —— 综合策略的价值/涨跌维度不依赖指标。
+        merged = merged.merge(indicator_df, on="code", how="left")
+
+        total = len(market_data)
+        attached = int(merged["MA20"].notna().sum()) if "MA20" in merged.columns else 0
+        dropped = total - attached
+
+        logger.info(
+            f"已为 {attached}/{total} 只股票附挂技术指标（回溯 {days} 自然日）"
+        )
+        if total and dropped / total > 0.10:
+            logger.warning(
+                f"{dropped} 只股票历史数据不足，技术指标为空"
+                f"（{dropped / total:.1%}），趋势类策略会将其剔除"
+            )
+        return merged
+
     def _filter_by_sector(self, result: "pd.DataFrame", sector: str) -> "pd.DataFrame":
         """
-        使用LLM过滤指定板块的股票
+        按板块过滤，三级降级：
+
+        1. dim_stock.industry（申万一级行业，覆盖全市场 ~94%）
+        2. 本地硬编码映射（14 个板块，作为行业字段缺失时的兜底）
+        3. LLM 语义判断（仅在前两级都无结果时使用）
 
         Args:
             result: 筛选结果DataFrame
@@ -312,14 +432,17 @@ class ScreenStocksTool(BaseTool):
         if result.empty or not sector:
             return result
 
-        # 首先尝试使用本地映射进行过滤
-        local_result = self._filter_by_local_mapping(result, sector)
+        # 1. 优先使用行业字段（需 dim_stock.industry 已回补）
+        industry_result = self._filter_by_industry(result, sector)
+        if not industry_result.empty:
+            return industry_result
 
-        # 如果本地映射找到结果，直接返回
+        # 2. 本地映射兜底
+        local_result = self._filter_by_local_mapping(result, sector)
         if not local_result.empty:
             return local_result
 
-        # 如果本地映射没有结果，且LLM可用，尝试LLM过滤
+        # 3. LLM 兜底
         if self.llm:
             try:
                 return self._filter_by_llm(result, sector)
@@ -329,6 +452,141 @@ class ScreenStocksTool(BaseTool):
         # 都失败时返回空结果（而不是未过滤的结果）
         logger.warning(f"板块筛选失败，未找到【{sector}板块】的股票")
         return result.iloc[0:0]
+
+    # 板块名的常见别名 → 申万一级行业名称
+    SECTOR_ALIASES = {
+        "银行": "银行",
+        "券商": "非银金融",
+        "证券": "非银金融",
+        "保险": "非银金融",
+        "非银": "非银金融",
+        "金融": "非银金融",
+        "白酒": "食品饮料",
+        "食品": "食品饮料",
+        "饮料": "食品饮料",
+        "医药": "医药生物",
+        "医疗": "医药生物",
+        "生物医药": "医药生物",
+        "半导体": "电子",
+        "芯片": "电子",
+        "消费电子": "电子",
+        "新能源": "电力设备",
+        "光伏": "电力设备",
+        "锂电池": "电力设备",
+        "风电": "电力设备",
+        "储能": "电力设备",
+        "电力": "公用事业",
+        "公用": "公用事业",
+        "燃气": "公用事业",
+        "地产": "房地产",
+        "房地产": "房地产",
+        "建筑": "建筑装饰",
+        "建材": "建筑材料",
+        "水泥": "建筑材料",
+        "煤炭": "煤炭",
+        "石油": "石油石化",
+        "石化": "石油石化",
+        "化工": "基础化工",
+        "有色": "有色金属",
+        "钢铁": "钢铁",
+        "汽车": "汽车",
+        "家电": "家用电器",
+        "计算机": "计算机",
+        "软件": "计算机",
+        "通信": "通信",
+        "传媒": "传媒",
+        "游戏": "传媒",
+        "军工": "国防军工",
+        "国防": "国防军工",
+        "机械": "机械设备",
+        "设备": "机械设备",
+        "农业": "农林牧渔",
+        "养殖": "农林牧渔",
+        "交运": "交通运输",
+        "交通运输": "交通运输",
+        "物流": "交通运输",
+        "纺织": "纺织服饰",
+        "服装": "纺织服饰",
+        "零售": "商贸零售",
+        "商贸": "商贸零售",
+        "社服": "社会服务",
+        "旅游": "社会服务",
+        "环保": "环保",
+        "美容": "美容护理",
+        "轻工": "轻工制造",
+    }
+
+    def _query_industry_map(self, codes: List[str]) -> Optional["pd.DataFrame"]:
+        """
+        回查股票所属行业
+
+        兼容三种 adapter 形态：UnifiedDataSource / DuckDBWarehouseAdapter / DuckDBClient
+        """
+        if not codes:
+            return None
+
+        sql = (
+            "SELECT code, industry FROM dim_stock WHERE code IN ("
+            + ",".join("?" * len(codes))
+            + ")"
+        )
+
+        candidates = [
+            getattr(self.adapter, "query_df", None),
+            getattr(getattr(self.adapter, "duckdb", None), "query_df", None),
+            getattr(getattr(getattr(self.adapter, "duckdb", None), "client", None), "query_df", None),
+            getattr(getattr(self.adapter, "client", None), "query_df", None),
+        ]
+
+        for fn in candidates:
+            if callable(fn):
+                try:
+                    return fn(sql, codes)
+                except Exception as e:
+                    logger.debug(f"行业回查失败({type(fn).__name__}): {e}")
+                    continue
+
+        logger.debug("当前 adapter 不支持直接查询，无法回查行业字段")
+        return None
+
+    def _filter_by_industry(self, result: "pd.DataFrame", sector: str) -> "pd.DataFrame":
+        """
+        使用 dim_stock.industry（申万一级行业）过滤
+
+        若结果集没有 industry 列，则回查一次数据库补齐。
+        """
+        if "industry" not in result.columns and "code" in result.columns:
+            try:
+                codes = result["code"].astype(str).str.zfill(6).tolist()
+                df = self._query_industry_map(codes)
+                if df is not None and not df.empty:
+                    df = df.copy()
+                    df["code"] = df["code"].astype(str).str.zfill(6)
+                    result = result.copy()
+                    result["code"] = result["code"].astype(str).str.zfill(6)
+                    result = result.merge(df, on="code", how="left")
+            except Exception as e:
+                logger.debug(f"行业字段回查失败: {e}")
+
+        if "industry" not in result.columns:
+            return result.iloc[0:0]
+
+        target = self.SECTOR_ALIASES.get(sector, sector)
+
+        # 先精确匹配，再模糊包含（支持"机械设备"匹配"机械"这类输入）
+        # regex=False：板块名来自用户/LLM，含 ( [ * 等字符时按正则解析会抛 re.error
+        filtered = result[result["industry"] == target]
+        if filtered.empty:
+            filtered = result[
+                result["industry"].notna()
+                & result["industry"].astype(str).str.contains(sector, na=False, regex=False)
+            ]
+
+        if not filtered.empty:
+            logger.info(
+                f"行业字段筛选: {sector}(→{target}) -> 从 {len(result)} 只中筛出 {len(filtered)} 只"
+            )
+        return filtered
 
     def _filter_by_local_mapping(self, result: "pd.DataFrame", sector: str) -> "pd.DataFrame":
         """使用本地映射过滤板块股票"""
@@ -353,7 +611,7 @@ class ScreenStocksTool(BaseTool):
         stocks_info = []
         for _, row in candidates.iterrows():
             name = row.get("name", "")
-            code = row.get("symbol", "")
+            code = row.get("code", "")
             stocks_info.append(f"{name}({code})")
 
         # 调用LLM识别板块

@@ -155,12 +155,17 @@ class HighGrowthStrategy(GrowthStrategy):
     筛选营收和利润双高增长的股票
     """
 
-    def __init__(self, growth_min: float = 0.3):
+    def __init__(self, growth_min: float = 30.0):
+        """
+        Args:
+            growth_min: 增长率下限，单位百分数（30.0 表示 30%）。
+                        注意财务指标表的 revenue_growth / profit_growth 列入库即为百分数。
+        """
         super().__init__(
             revenue_growth_min=growth_min,
             profit_growth_min=growth_min,
             name="HighGrowthStrategy",
-            description=f"高增长策略，筛选增长率超过{growth_min*100}%的股票"
+            description=f"高增长策略，筛选增长率超过{growth_min}%的股票"
         )
 
 

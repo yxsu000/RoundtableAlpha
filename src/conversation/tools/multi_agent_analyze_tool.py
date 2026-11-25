@@ -175,6 +175,17 @@ class MultiAgentAnalyzeTool(BaseTool):
             # 标准化代码
             code = self._normalize_code(code)
 
+            # LLM 前置检查：多智能体全流程依赖 LLM，缺失时直接给出明确提示，
+            # 避免用户等待后只看到一条晦涩的"分析失败"
+            if self.llm is None:
+                return ToolResult(
+                    success=False,
+                    message=(
+                        "深度分析需要 LLM 支持，当前 LLM 服务不可用。\n"
+                        "可改用标准分析（'分析 600036'），该功能为量化引擎，无需 LLM。"
+                    )
+                )
+
             # 参数校验
             debate_rounds = max(1, min(3, debate_rounds))
             risk_rounds = max(0, min(2, risk_rounds))
@@ -211,6 +222,43 @@ class MultiAgentAnalyzeTool(BaseTool):
 
             logger.info(f"多智能体分析完成，耗时 {elapsed:.1f} 秒")
 
+            # 工作流内部会把异常吞进 state（不向上抛），这里显式检查，
+            # 避免把半成品或上一次的报告当成成功结果返回。
+            run_error = str(result.get("error") or "")
+
+            # 硬防护：状态里的代码与本次请求不一致 → 一定是陈旧状态
+            # （流式工作流实例被缓存在工具上，跨轮复用）
+            result_code = str(result.get("stock_code") or "")
+            if not run_error and result_code and result_code != code:
+                run_error = f"分析状态错配（期望 {code}，实际 {result_code}）"
+
+            if run_error:
+                from src.utils.llm_error import classify_llm_error, llm_error_hint
+
+                category = classify_llm_error(run_error)
+                if category in ("auth", "quota", "rate_limit"):
+                    return ToolResult(
+                        success=False,
+                        message=(
+                            f"深度分析失败：{llm_error_hint(run_error)}。\n"
+                            "可改用无需 LLM 的标准分析（'分析 600036'）。"
+                        )
+                    )
+                return ToolResult(
+                    success=False,
+                    message=f"深度分析未完成：{run_error}"
+                )
+
+            # 没有最终决策说明流程没跑完，不能当成功返回
+            if not result.get("final_decision"):
+                return ToolResult(
+                    success=False,
+                    message=(
+                        "深度分析未产出最终决策（分析师或辩论环节未完成），请重试。\n"
+                        "若持续失败，可改用标准分析（'分析 600036'）。"
+                    )
+                )
+
             # 格式化输出
             display_text = self._format_result(result, elapsed)
 
@@ -238,7 +286,17 @@ class MultiAgentAnalyzeTool(BaseTool):
             return ToolResult(success=False, message=str(e))
 
         except Exception as e:
-            logger.error(f"多智能体分析失败: {e}")
+            logger.error(f"多智能体分析失败: {type(e).__name__}: {e}", exc_info=True)
+            from src.utils.llm_error import classify_llm_error, llm_error_hint
+
+            if classify_llm_error(e) in ("auth", "quota", "rate_limit"):
+                return ToolResult(
+                    success=False,
+                    message=(
+                        f"深度分析失败：{llm_error_hint(e)}。\n"
+                        "可改用无需 LLM 的标准分析（'分析 600036'）。"
+                    )
+                )
             return ToolResult(success=False, message=f"分析失败: {str(e)}")
 
     def _execute_with_progress(self, code: str, stock_name: str) -> Dict[str, Any]:
@@ -264,6 +322,7 @@ class MultiAgentAnalyzeTool(BaseTool):
         # 执行流式分析，同时收集结果
         result = {}
         events = []
+        failed_message = None
 
         try:
             for event in workflow.run_streaming(code, stock_name):
@@ -273,6 +332,10 @@ class MultiAgentAnalyzeTool(BaseTool):
                 # 收集最终结果
                 if event.stage == "workflow" and event.status == StageStatus.COMPLETED:
                     result = event.data or {}
+                # 记录失败事件：workflow._state 只在成功路径更新，
+                # 失败时上层会读到空/旧状态，必须靠事件判断
+                if event.stage == "workflow" and event.status == StageStatus.FAILED:
+                    failed_message = event.message or "分析失败"
 
             # 从事件中提取完整结果
             # 如果 workflow.run_streaming 有返回值（生成器的 return）
@@ -294,6 +357,15 @@ class MultiAgentAnalyzeTool(BaseTool):
         else:
             # 从事件数据构建结果
             result = self._build_result_from_events(events, code, stock_name)
+
+        # 失败时把错误注入结果，供 execute() 判断并给出明确提示。
+        # 不再用 `not final_decision` 做守卫：本次已收到 FAILED 事件就说明失败是确定的，
+        # 若此时状态里还残留 final_decision，那一定是陈旧状态，必须覆盖而不是放过。
+        if failed_message:
+            result = dict(result or {})
+            result["error"] = failed_message
+            result["stock_code"] = code
+            result["stock_name"] = stock_name
 
         # 设置结果并完成显示
         display.set_result(result)

@@ -640,7 +640,13 @@ class StockAnalysisAgent:
 
         # 选股
         screen_keywords = ["选股", "筛选", "找股票", "帮我找", "推荐", "找几", "哪些股票"]
-        if any(kw in message for kw in screen_keywords):
+        # 较弱动词：单独出现可能是别的话题（如"找出600036的问题"），
+        # 因此要求同时出现"股"字才判定为选股
+        weak_screen_keywords = ["找出", "挑出", "来几", "有什么好", "帮我选", "选一"]
+        is_screen = any(kw in message for kw in screen_keywords) or (
+            any(kw in message for kw in weak_screen_keywords) and "股" in message
+        )
+        if is_screen:
             strategy = "combined"
             if "低估" in message or "价值" in message:
                 strategy = "value"
@@ -749,7 +755,7 @@ class StockAnalysisAgent:
     def _execute_tool_from_intent(self, intent: Dict[str, Any]) -> ToolResult:
         """根据意图执行工具"""
         tool_name = intent.get("tool")
-        arguments = intent.get("arguments", {})
+        arguments = intent.get("arguments") or {}
 
         # === 验证门控：确保 code 参数是有效的6位数字 ===
         code = arguments.get("code")
@@ -785,6 +791,15 @@ class StockAnalysisAgent:
         tool = self.registry.get(tool_name)
         if not tool:
             return ToolResult(success=False, message=f"未知工具：{tool_name}")
+
+        # 剔除显式 None：LLM 可能输出 {"top_n": null, "sector": null}，
+        # 直接透传会覆盖 execute() 的默认值 —— top_n=None 会让 head(None)
+        # 退化成取全量，debate_rounds=None 则在 max(1, min(3, None)) 处抛 TypeError。
+        if arguments:
+            dropped = [k for k, v in arguments.items() if v is None]
+            if dropped:
+                logger.debug(f"忽略值为 None 的参数: {dropped}")
+                arguments = {k: v for k, v in arguments.items() if v is not None}
 
         # 验证参数
         valid, error = tool.validate_parameters(**arguments)
@@ -829,18 +844,18 @@ class StockAnalysisAgent:
         # 获取当前分析上下文
         current_analysis = self.context.get_current_analysis()
 
-        # 追问处理 - 即使 intent 是 unknown，如果有当前股票也当作追问处理
         if not current_analysis and intent.get("arguments", {}).get("stock_code"):
-            # 从意图参数中获取股票代码
             stock_code = intent["arguments"].get("stock_code")
             if stock_code:
                 current_analysis = self.context.get_analysis(stock_code)
 
         if current_analysis and (intent.get("intent") == "follow_up" or self._is_follow_up_question(user_message)):
-            # 基于当前股票进行追问回答
             return self._answer_follow_up(user_message, current_analysis)
 
-        # 一般对话
+        # 无 LLM 时给出明确提示，而不是抛异常或返回含糊文案
+        if self.llm is None:
+            return self._LLM_UNAVAILABLE_HINT
+
         system_prompt = self.SYSTEM_PROMPT.format(
             tools_description=self._get_tools_description(),
             context_summary=self.context.get_context_summary()
@@ -853,7 +868,22 @@ class StockAnalysisAgent:
             )
             return response
         except Exception as e:
-            return f"抱歉，我无法处理您的请求。您可以尝试：\n1. 分析某只股票，如'分析平安银行'\n2. 选股筛选，如'找几只低估值的股票'\n3. 查看市场，如'今天大盘怎么样'"
+            logger.warning(f"直接对话调用 LLM 失败: {type(e).__name__}: {e}")
+            return (
+                "当前 LLM 服务不可用，无法进行开放式对话。\n"
+                "以下离线功能仍可使用：\n"
+                "1. 个股分析 —— 如'分析平安银行'\n"
+                "2. 选股筛选 —— 如'找几只低估值的银行股'\n"
+                "3. 股票对比 —— 如'对比平安银行和招商银行'\n"
+                "4. 大盘概览 —— 如'今天大盘怎么样'\n"
+                f"\n（错误详情：{type(e).__name__}）"
+            )
+
+    # 无 LLM 时面向用户的统一提示
+    _LLM_UNAVAILABLE_HINT = (
+        "该功能需要 LLM 支持，当前 LLM 服务不可用。\n"
+        "可用的离线功能：个股分析、选股筛选、股票对比、大盘概览。"
+    )
 
     def _is_follow_up_question(self, message: str) -> bool:
         """判断是否是追问"""
@@ -895,7 +925,11 @@ class StockAnalysisAgent:
             )
             return response
         except Exception as e:
-            return f"回答生成失败：{str(e)}"
+            logger.warning(f"追问回答生成失败: {type(e).__name__}: {e}")
+            return (
+                "追问功能需要 LLM 支持，当前不可用。\n"
+                "如需了解该股票，可重新发起标准分析（如'分析 600036'）。"
+            )
 
     def _answer_follow_up_simple(self, user_message: str, analysis: Any, code: str, name: Optional[str]) -> str:
         """简化版追问回答（当没有 context 对象时使用）"""
@@ -916,7 +950,11 @@ class StockAnalysisAgent:
             )
             return response
         except Exception as e:
-            return f"回答生成失败：{str(e)}"
+            logger.warning(f"追问回答生成失败: {type(e).__name__}: {e}")
+            return (
+                "追问功能需要 LLM 支持，当前不可用。\n"
+                "如需了解该股票，可重新发起标准分析（如'分析 600036'）。"
+            )
 
     def _format_response(self, result: ToolResult, user_message: str) -> str:
         """格式化响应"""

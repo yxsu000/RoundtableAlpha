@@ -201,8 +201,19 @@ class AnalyzeStockTool(BaseTool):
         lines.append("=" * 50)
 
         # LLM解读（已整合新闻分析）
+        # 若 LLM 不可用，报告只渲染一段致歉语会让"分析"变得毫无内容——
+        # 此时改为直接输出本地量化引擎的完整结论（技术面/基本面/量价/评分）。
         interpretation = result.get("interpretation", "")
-        if interpretation:
+        context = result.get("context")
+        llm_unavailable = (not interpretation) or ("【LLM 解读不可用】" in interpretation)
+
+        if llm_unavailable and context is not None:
+            lines.append("")
+            lines.append(context.to_detailed_text())
+            if interpretation:
+                lines.append("")
+                lines.append(interpretation)
+        elif interpretation:
             lines.append("\n" + interpretation)
 
         # 如果是深度分析，添加投资建议

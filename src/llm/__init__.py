@@ -89,8 +89,14 @@ def create_llm_client(
     if env_api_key and env_base_url:
         api_key = api_key or env_api_key
         base_url = base_url or env_base_url
-        model = model or env_model or "gpt-4"
+        model = model or env_model
         provider = provider or env_provider
+
+        if not model:
+            raise ValueError(
+                "未指定模型名：请设置 .env 的 LLM_MODEL，"
+                "或显式传入 model 参数"
+            )
 
         print(f"[LLM] 使用自定义服务: {base_url}, 模型: {model}")
         return OpenAIClient(
@@ -109,7 +115,12 @@ def create_llm_client(
                 "使用custom provider需要提供api_key和base_url，"
                 "或设置环境变量 LLM_API_KEY 和 LLM_BASE_URL"
             )
-        model = model or os.getenv("LLM_MODEL", "gpt-4")
+        model = model or os.getenv("LLM_MODEL")
+        if not model:
+            raise ValueError(
+                "未指定模型名：请设置 .env 的 LLM_MODEL，"
+                "或在 config.yaml 的 llm.quick/deep.model 中配置"
+            )
         return OpenAIClient(
             api_key=api_key,
             model=model,
@@ -290,31 +301,58 @@ def create_llm_pair() -> tuple:
     # 通用 fallback 值
     fallback_api_key = os.getenv("LLM_API_KEY", "")
     fallback_base_url = os.getenv("LLM_BASE_URL", "")
-    fallback_model = os.getenv("LLM_MODEL", "gpt-4")
+    # 不再用硬编码 "gpt-4" 兜底：把 OpenAI 的模型名发到别家端点只会换来
+    # 一个看不懂的 403 Access to model denied。缺配置时直接报错。
+    fallback_model = os.getenv("LLM_MODEL", "")
 
     # 构建 quick client
     quick_api_key = quick_api_key or fallback_api_key
     quick_base_url = quick_base_url or fallback_base_url
-    quick_model = quick_model or fallback_model
+    quick_model = quick_model or fallback_model or deep_model
 
     # 构建 deep client
     deep_api_key = deep_api_key or fallback_api_key
     deep_base_url = deep_base_url or fallback_base_url
-    deep_model = deep_model or fallback_model
+    deep_model = deep_model or fallback_model or quick_model
 
-    print(f"[LLM] 双层模型 — Quick: {quick_model}, Deep: {deep_model}")
+    if not quick_model or not deep_model:
+        raise ValueError(
+            "未配置模型名：请在 config/config.yaml 的 llm.quick.model / llm.deep.model，"
+            "或 .env 的 LLM_QUICK_MODEL / LLM_DEEP_MODEL / LLM_MODEL 中指定"
+        )
+
+    def _tier_kwargs(prefix: str) -> dict:
+        """读取某一层的生成参数（此前完全没透传，yaml 里的值等于没写）"""
+        return {
+            "temperature": config.get(f"llm.{prefix}.temperature", 0.7),
+            "max_tokens": config.get(f"llm.{prefix}.max_tokens", 4000),
+            "timeout": config.get(f"llm.{prefix}.timeout", 120),
+            # None 表示不下发 thinking 参数（非 DeepSeek 端点上更安全）
+            "thinking": config.get(f"llm.{prefix}.thinking", None),
+            "reasoning_effort": config.get(f"llm.{prefix}.reasoning_effort", None),
+        }
+
+    quick_kwargs = _tier_kwargs("quick")
+    deep_kwargs = _tier_kwargs("deep")
+
+    print(
+        f"[LLM] 双层模型 — Quick: {quick_model} (thinking={quick_kwargs['thinking']}), "
+        f"Deep: {deep_model} (thinking={deep_kwargs['thinking']})"
+    )
 
     quick_client = create_llm_client(
         provider="custom",
         api_key=quick_api_key,
         base_url=quick_base_url,
         model=quick_model,
+        **quick_kwargs,
     )
     deep_client = create_llm_client(
         provider="custom",
         api_key=deep_api_key,
         base_url=deep_base_url,
         model=deep_model,
+        **deep_kwargs,
     )
 
     return quick_client, deep_client

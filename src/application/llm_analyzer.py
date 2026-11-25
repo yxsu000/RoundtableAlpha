@@ -500,8 +500,12 @@ class LLMStockAnalyzer:
             )
             return response
         except Exception as e:
-            logger.error(f"LLM调用失败: {e}")
-            return f"LLM分析暂时不可用，错误: {str(e)}"
+            logger.error(f"LLM调用失败: {type(e).__name__}: {e}")
+            return (
+                "> 【LLM 解读不可用】\n"
+                "> 上方技术面/基本面/量价等量化结论均由本地引擎计算得出，不受影响。\n"
+                f"> 失败原因：{type(e).__name__}\n"
+            )
 
     def _format_news_for_prompt(self, news_info: Dict) -> str:
         """格式化新闻信息用于 prompt"""
@@ -537,8 +541,8 @@ class LLMStockAnalyzer:
             )
             return response
         except Exception as e:
-            logger.error(f"LLM调用失败: {e}")
-            return "投资建议生成失败"
+            logger.error(f"LLM调用失败: {type(e).__name__}: {e}")
+            return "> 【投资建议生成需 LLM，当前不可用】请参考上方的量化评分与技术面结论。"
 
     def _get_system_prompt(self, style: str) -> str:
         """根据风格获取系统提示"""

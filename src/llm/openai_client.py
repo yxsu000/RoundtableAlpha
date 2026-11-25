@@ -18,10 +18,13 @@ class OpenAIClient(BaseLLMClient):
     def __init__(
         self,
         api_key: Optional[str] = None,
-        model: str = "gpt-4",
+        model: str = "",
         base_url: Optional[str] = None,
         temperature: float = 0.7,
         max_tokens: int = 4000,
+        timeout: float = 120,
+        thinking: Optional[bool] = None,
+        reasoning_effort: Optional[str] = None,
         **kwargs
     ):
         """
@@ -29,16 +32,60 @@ class OpenAIClient(BaseLLMClient):
 
         Args:
             api_key: API密钥，默认从环境变量读取
-            model: 模型名称
-            base_url: API基础URL（用于代理）
+            model: 模型名称（不再默认 gpt-4，缺失时由工厂层报错）
+            base_url: API基础URL（OpenAI 兼容端点，如 https://api.deepseek.com）
             temperature: 温度参数
             max_tokens: 最大token数
+            timeout: 单次请求超时秒数（SDK 默认 600s，交互场景过长）
+            thinking: DeepSeek 思考模式开关。True 时下发 thinking=enabled；
+                      False/None 不下发（默认即关闭），避免非 DeepSeek 端点报错
+            reasoning_effort: 思考强度（thinking 开启时可选，如 "high"）
         """
         api_key = api_key or os.getenv("OPENAI_API_KEY", "")
         super().__init__(api_key, model, temperature, max_tokens, **kwargs)
 
         self.base_url = base_url or os.getenv("OPENAI_BASE_URL")
+        self.timeout = timeout
+        self.thinking = thinking
+        self.reasoning_effort = reasoning_effort
         self._client = None
+
+    def _thinking_kwargs(self) -> Dict[str, Any]:
+        """
+        构造思考模式参数（DeepSeek 扩展字段）
+
+        DeepSeek 的思考模式**默认开启**（文档："思考模式默认打开，且 effort
+        默认为 high"），所以 "不下发" 等于开启而不是关闭。要让 quick 层真正
+        不思考，必须显式下发 thinking={"type": "disabled"}。
+
+        三态语义：
+            None  → 不下发（走服务商默认；DeepSeek 即开启思考）
+            True  → enabled，可附带 reasoning_effort
+            False → disabled
+        """
+        if self.thinking is None:
+            return {}
+
+        mode = "enabled" if self.thinking else "disabled"
+        kwargs: Dict[str, Any] = {"extra_body": {"thinking": {"type": mode}}}
+
+        # effort 只在开启时下发；关闭时传 effort 无意义
+        if self.thinking and self.reasoning_effort:
+            kwargs["reasoning_effort"] = self.reasoning_effort
+        return kwargs
+
+    def _apply_thinking(self, kwargs: Dict[str, Any]) -> Dict[str, Any]:
+        """把思考参数合并进调用参数，保留调用方已传的 extra_body"""
+        extra = self._thinking_kwargs()
+        if not extra:
+            return kwargs
+
+        merged = dict(kwargs)
+        existing = merged.get("extra_body") or {}
+        merged["extra_body"] = {**existing, **extra["extra_body"]}
+        if "reasoning_effort" in extra:
+            merged.setdefault("reasoning_effort", extra["reasoning_effort"])
+        return merged
 
     def _get_client(self):
         """懒加载OpenAI客户端"""
@@ -46,7 +93,7 @@ class OpenAIClient(BaseLLMClient):
             try:
                 from openai import OpenAI
 
-                client_kwargs = {"api_key": self.api_key}
+                client_kwargs = {"api_key": self.api_key, "timeout": self.timeout}
                 if self.base_url:
                     client_kwargs["base_url"] = self.base_url
 
@@ -63,6 +110,7 @@ class OpenAIClient(BaseLLMClient):
     ) -> str:
         """发送对话请求"""
         client = self._get_client()
+        kwargs = self._apply_thinking(kwargs)
 
         try:
             response = client.chat.completions.create(
@@ -138,6 +186,7 @@ class OpenAIClient(BaseLLMClient):
         ]
 
         client = self._get_client()
+        thinking_kwargs = self._thinking_kwargs()
 
         try:
             response = client.chat.completions.create(
@@ -146,6 +195,7 @@ class OpenAIClient(BaseLLMClient):
                 temperature=kwargs.get("temperature", min(self.temperature, 0.3)),
                 max_tokens=kwargs.get("max_tokens", self.max_tokens),
                 response_format={"type": "json_object"},
+                **thinking_kwargs,
             )
 
             content = response.choices[0].message.content
@@ -176,6 +226,7 @@ class OpenAIClient(BaseLLMClient):
     ) -> Generator[str, None, None]:
         """流式对话"""
         client = self._get_client()
+        thinking_kwargs = self._thinking_kwargs()
 
         try:
             stream = client.chat.completions.create(
@@ -184,6 +235,7 @@ class OpenAIClient(BaseLLMClient):
                 temperature=kwargs.get("temperature", self.temperature),
                 max_tokens=kwargs.get("max_tokens", self.max_tokens),
                 stream=True,
+                **thinking_kwargs,
             )
 
             for chunk in stream:

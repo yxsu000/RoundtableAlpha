@@ -176,7 +176,8 @@ class CompareStocksTool(BaseTool):
             scores = ctx.scores
 
             lines.append(f"- 价格: {tech.get('price', 'N/A')}元")
-            lines.append(f"- 涨跌幅: {tech.get('pct_change', 0)*100:.2f}%")
+            # 键名是 change_pct（来自 fact_stock_daily，已是百分数）
+            lines.append(f"- 涨跌幅: {tech.get('change_pct', 0):+.2f}%")
 
             # 估值
             fund = ctx.fundamental
@@ -249,7 +250,7 @@ class CompareStocksTool(BaseTool):
             row = [
                 f"{ctx.name[:4]}"[:8],
                 f"{tech.get('price', 0):.2f}"[:8],
-                f"{tech.get('pct_change', 0)*100:+.2f}%"[:8],
+                f"{tech.get('change_pct', 0):+.2f}%"[:8],
                 f"{fund.get('pe', 'N/A')}"[:8],
                 f"{fund.get('pb', 'N/A')}"[:8],
                 f"{scores.get('overall_score', 0):.0f}"[:8],

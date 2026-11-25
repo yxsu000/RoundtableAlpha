@@ -74,7 +74,7 @@ def get_technical_indicators(
     code: str,
     indicators: Optional[List[str]] = None,
     end_date: Optional[str] = None,
-    look_back_days: int = 60
+    look_back_days: int = 250
 ) -> Dict[str, Any]:
     """
     获取技术指标数据
@@ -84,7 +84,10 @@ def get_technical_indicators(
         code: 股票代码
         indicators: 指标列表，如 ['MA', 'MACD', 'KDJ', 'RSI', 'BOLL']
         end_date: 结束日期
-        look_back_days: 回看天数
+        look_back_days: 回看**自然日**数。注意这是自然日不是交易日：
+            60 自然日只有约 41 个交易日，MA60 会是 NaN，且 MACD 的
+            EMA(12/26/9) 远未收敛（实测 DIF 偏差可达 5 个点以上）。
+            默认 250 自然日约 170 根K线，与趋势策略的回溯窗口保持一致。
 
     Returns:
         技术指标数据
@@ -409,8 +412,9 @@ def build_verified_snapshot(
             end_date = datetime.now().strftime("%Y-%m-%d")
 
         # 获取技术指标（复用已有函数，包含 OHLCV + 指标）
+        # 250 自然日 ≈ 170 根K线：够 MA60 且 MACD 的 EMA 已收敛（60 天会得到 NaN/失真的指标）
         tech_data = get_technical_indicators(
-            adapter, stock_code, end_date=end_date, look_back_days=60
+            adapter, stock_code, end_date=end_date, look_back_days=250
         )
 
         if not tech_data.get("success"):
@@ -753,10 +757,10 @@ def get_lhb_data(
     Returns:
         龙虎榜数据
     """
-    if not hasattr(adapter, 'get_lhb_data'):
+    if not hasattr(adapter, 'get_lhb'):
         return {"success": False, "message": "适配器不支持龙虎榜数据"}
 
-    return adapter.get_lhb_data(code, days)
+    return adapter.get_lhb(code, days)
 
 
 def get_margin_data(
@@ -773,10 +777,10 @@ def get_margin_data(
     Returns:
         融资融券数据
     """
-    if not hasattr(adapter, 'get_margin_info'):
+    if not hasattr(adapter, 'get_margin'):
         return {"success": False, "message": "适配器不支持融资融券数据"}
 
-    return adapter.get_margin_info(code)
+    return adapter.get_margin(code)
 
 
 def get_financial_summary(
@@ -793,10 +797,10 @@ def get_financial_summary(
     Returns:
         财务摘要数据
     """
-    if not hasattr(adapter, 'get_financial_summary'):
+    if not hasattr(adapter, 'get_financial'):
         return {"success": False, "message": "适配器不支持财务摘要数据"}
 
-    return adapter.get_financial_summary(code)
+    return adapter.get_financial(code)
 
 
 def get_enhanced_sentiment_data(
@@ -840,16 +844,16 @@ def get_enhanced_sentiment_data(
             logger.warning(f"获取北向持股失败: {e}")
 
     # 龙虎榜
-    if hasattr(adapter, 'get_lhb_data'):
+    if hasattr(adapter, 'get_lhb'):
         try:
-            result["lhb"] = adapter.get_lhb_data(code, days)
+            result["lhb"] = adapter.get_lhb(code, days)
         except Exception as e:
             logger.warning(f"获取龙虎榜失败: {e}")
 
     # 融资融券
-    if hasattr(adapter, 'get_margin_info'):
+    if hasattr(adapter, 'get_margin'):
         try:
-            result["margin"] = adapter.get_margin_info(code)
+            result["margin"] = adapter.get_margin(code)
         except Exception as e:
             logger.warning(f"获取融资融券失败: {e}")
 
@@ -886,18 +890,15 @@ def get_enhanced_fundamental_data(
         logger.warning(f"获取估值数据失败: {e}")
 
     # 财务摘要
-    if hasattr(adapter, 'get_financial_summary'):
+    if hasattr(adapter, 'get_financial'):
         try:
-            result["financial"] = adapter.get_financial_summary(code)
+            result["financial"] = adapter.get_financial(code)
         except Exception as e:
             logger.warning(f"获取财务摘要失败: {e}")
 
-    # 业绩预告
-    if hasattr(adapter, 'get_earnings_forecast'):
-        try:
-            result["earnings"] = adapter.get_earnings_forecast(code)
-        except Exception as e:
-            logger.warning(f"获取业绩预告失败: {e}")
+    # 业绩预告：当前所有数据适配器均未实现该接口，显式声明不支持，
+    # 避免下游拿到缺失键后误判为"无数据"。
+    result["earnings"] = {"success": False, "message": "暂不支持业绩预告数据"}
 
     return result
 

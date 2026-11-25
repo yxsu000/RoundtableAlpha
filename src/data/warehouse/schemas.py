@@ -53,14 +53,39 @@ CREATE TABLE IF NOT EXISTS dim_stock (
 """
 
 # 估值快照（PE/PB）
+# source 进主键：腾讯（动态PE）与百度（TTM）口径不同，若共用 (code, trade_date)
+# 会互相物理覆盖，导致同一条序列里 PE 含义前后不一致。
 FACT_STOCK_VALUATION = """
 CREATE TABLE IF NOT EXISTS fact_stock_valuation (
     code        VARCHAR NOT NULL,
     trade_date  DATE    NOT NULL,
     pe          DOUBLE,
     pb          DOUBLE,
-    source      VARCHAR DEFAULT 'tencent',
-    PRIMARY KEY (code, trade_date)
+    source      VARCHAR NOT NULL DEFAULT 'tencent',
+    PRIMARY KEY (code, trade_date, source)
+);
+"""
+
+# 财务指标（季度粒度，来源 AKShare 新浪财务指标）
+FACT_FINANCIAL_INDICATOR = """
+CREATE TABLE IF NOT EXISTS fact_financial_indicator (
+    code            VARCHAR NOT NULL,
+    report_date     DATE    NOT NULL,
+    roe             DOUBLE,
+    roe_weighted    DOUBLE,
+    net_margin      DOUBLE,
+    gross_margin    DOUBLE,
+    eps             DOUBLE,
+    bps             DOUBLE,
+    revenue_growth  DOUBLE,
+    profit_growth   DOUBLE,
+    debt_ratio      DOUBLE,
+    current_ratio   DOUBLE,
+    asset_growth    DOUBLE,
+    equity_growth   DOUBLE,
+    ocf_per_share   DOUBLE,
+    source          VARCHAR DEFAULT 'akshare_sina',
+    PRIMARY KEY (code, report_date)
 );
 """
 
@@ -81,6 +106,7 @@ SCHEMAS = [
     FACT_STOCK_DAILY,
     FACT_INDEX_DAILY,
     FACT_STOCK_VALUATION,
+    FACT_FINANCIAL_INDICATOR,
     SOURCE_WATERMARKS,
 ]
 

@@ -71,6 +71,7 @@ venv.bak/
 # AI tool local config
 .zcode/
 .claude/
+.workbuddy/
 
 # Project specific
 # 仅忽略根目录 data/（原始数据、DuckDB 仓库、缓存），不应误伤 src/data 源码

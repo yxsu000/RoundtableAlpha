@@ -56,6 +56,13 @@ class TechnicalAnalyst(BaseAgent):
    - 压力位：主要压力、次要压力
 
 请基于数据给出客观的技术分析，避免主观臆断。
+
+【数值引用规则（必须遵守）】
+- 所有指标数值必须**原样引用**下方数据中的数字，禁止自行计算、估算或改写。
+- 引用 MACD 时同时给出 DIF、DEA 与柱值，并以 "DIF 与 DEA 的大小关系" 判断金叉/死叉，
+  不要只凭趋势方向下结论。
+- 若某项数据为 NaN 或缺失，直接写"数据不足"，不要用推测值填充。
+
 分析要点：
 - 先判断趋势方向和强度
 - 再分析关键指标信号
@@ -106,11 +113,14 @@ class TechnicalAnalyst(BaseAgent):
 
         try:
             # 1. 获取技术指标数据
+            # look_back_days 是自然日：原值 60 天只有约 41 根K线，
+            # 导致 MA60 为 NaN、MACD 的 EMA 未收敛（实测 DIF 偏差 5 个点以上）。
+            # 250 自然日 ≈ 170 根K线，与趋势策略的回溯窗口一致。
             tech_data = get_technical_indicators(
                 adapter=self.adapter,
                 code=stock_code,
                 end_date=state.get("analysis_date"),
-                look_back_days=60
+                look_back_days=250
             )
 
             if not tech_data.get("success"):

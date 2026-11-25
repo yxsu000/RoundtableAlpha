@@ -433,6 +433,8 @@ class VolumePriceAnalyzer:
             return result
 
         # 判断换手率状态
+        # 注意：fact_stock_daily.turnover 存的是**小数比率**（0.0024 表示 0.24%），
+        # 实测中位数约 0.02、最大约 3.27。因此阈值用小数口径，展示时再 ×100。
         if current_turnover > 0.1:  # 10%以上
             result["turnover_status"] = "high"
             result["description"] = f"换手率{current_turnover*100:.2f}%，交易活跃，注意换手"

@@ -17,7 +17,8 @@ TABLE_PRIMARY_KEYS = {
     "fact_stock_daily": ["code", "date"],
     "fact_index_daily": ["code", "date"],
     "dim_stock": ["code"],
-    "fact_stock_valuation": ["code", "trade_date"],
+    "fact_stock_valuation": ["code", "trade_date", "source"],
+    "fact_financial_indicator": ["code", "report_date"],
     "source_watermarks": ["source_name", "table_name"],
 }
 
@@ -51,6 +52,15 @@ def upsert_dataframe(
             raise ValueError(
                 f"表 {table_name} 未定义主键，请显式传入 pk_columns"
             )
+
+    # 主键列必须都在 df 里，否则 DELETE 的 join 会报"column not found"，
+    # 排查成本很高（错误信息指向 SQL 而非调用方漏列）
+    missing = [c for c in pk_columns if c not in df.columns]
+    if missing:
+        raise ValueError(
+            f"写入 {table_name} 的数据缺少主键列 {missing}，"
+            f"实际列: {list(df.columns)}"
+        )
 
     # 构造删除条件
     # 使用临时表做 anti-join 删除

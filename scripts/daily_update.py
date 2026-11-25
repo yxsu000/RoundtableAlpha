@@ -43,6 +43,12 @@ def parse_args():
         help="指定更新日期，如 2026-07-16"
     )
     parser.add_argument(
+        "--start-date",
+        type=str,
+        default=None,
+        help="显式起始日期（用于补历史空档），如 2026-09-19。不传则只取 trade-date 前 5 天"
+    )
+    parser.add_argument(
         "--db-path",
         type=str,
         default="./data/warehouse/stock.duckdb",
@@ -115,6 +121,7 @@ def main():
         trade_date=args.trade_date,
         codes=stocks,
         workers=args.workers,
+        start_date=args.start_date,
     )
 
     print("\n" + "="*60)

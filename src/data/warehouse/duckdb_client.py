@@ -42,7 +42,70 @@ class DuckDBClient:
         """确保所有表结构存在"""
         for ddl in SCHEMAS:
             self.conn.execute(ddl)
+        self._migrate_valuation_pk()
         logger.info("DuckDB schema ensured")
+
+    def _migrate_valuation_pk(self) -> None:
+        """
+        估值表主键 (code, trade_date) → (code, trade_date, source)
+
+        旧主键下腾讯动态 PE 与百度 TTM PE 会互相物理覆盖，同一条序列里
+        PE 口径前后不一致。DuckDB 不支持 ALTER PRIMARY KEY，只能重建表。
+        """
+        table = "fact_stock_valuation"
+
+        try:
+            rows = self.conn.execute(
+                """
+                SELECT constraint_column_names FROM duckdb_constraints()
+                WHERE table_name = ? AND constraint_type = 'PRIMARY KEY'
+                """,
+                [table],
+            ).fetchall()
+        except Exception as e:
+            logger.debug(f"读取主键信息失败，跳过迁移检查: {e}")
+            return
+
+        if not rows:
+            return
+        existing_cols = [str(c).lower() for c in rows[0][0]]
+        if "source" in existing_cols:
+            return
+
+        logger.warning(
+            f"{table} 主键为 {existing_cols}，缺少 source，开始迁移"
+        )
+        tmp = f"{table}__migrating"
+        self.conn.execute("BEGIN TRANSACTION")
+        try:
+            self.conn.execute(f"DROP TABLE IF EXISTS {tmp}")
+            self.conn.execute(
+                f"""
+                CREATE TABLE {tmp} (
+                    code        VARCHAR NOT NULL,
+                    trade_date  DATE    NOT NULL,
+                    pe          DOUBLE,
+                    pb          DOUBLE,
+                    source      VARCHAR NOT NULL DEFAULT 'tencent',
+                    PRIMARY KEY (code, trade_date, source)
+                )
+                """
+            )
+            self.conn.execute(
+                f"""
+                INSERT INTO {tmp} (code, trade_date, pe, pb, source)
+                SELECT code, trade_date, pe, pb, COALESCE(source, 'tencent')
+                FROM {table}
+                """
+            )
+            self.conn.execute(f"DROP TABLE {table}")
+            self.conn.execute(f"ALTER TABLE {tmp} RENAME TO {table}")
+            self.conn.execute("COMMIT")
+            logger.warning(f"{table} 主键迁移完成")
+        except Exception:
+            self.conn.execute("ROLLBACK")
+            logger.error(f"{table} 主键迁移失败，已回滚", exc_info=True)
+            raise
 
     def execute(self, sql: str, params: Optional[List[Any]] = None) -> None:
         """执行写操作（INSERT/UPDATE/DELETE/DDL）"""

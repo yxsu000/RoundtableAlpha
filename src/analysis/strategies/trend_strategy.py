@@ -78,13 +78,22 @@ class TrendStrategy(BaseStrategy):
         if "MA20" not in result.columns:
             # 检查是否有OHLC数据
             if all(col in result.columns for col in ["open", "high", "low", "close"]):
-                # 按股票分组计算技术指标
-                if "symbol" in result.columns:
-                    result = self._calculate_indicators_by_symbol(result)
+                # 按股票分组计算技术指标（长表格式：一只股票多行）
+                code_col = None
+                for candidate in ("code", "symbol"):
+                    if candidate in result.columns:
+                        code_col = candidate
+                        break
+
+                if code_col:
+                    result = self._calculate_indicators_by_symbol(result, code_col)
                 else:
                     result = TechnicalIndicators.add_all_indicators(result)
             else:
-                logger.warning("数据缺少技术指标且无法计算")
+                logger.warning(
+                    "数据缺少技术指标且无法计算：趋势策略需要 open/high/low/close 历史序列。"
+                    "单日截面数据（仅 close）不足以计算 MA/MACD，请使用 get_market_history 取数。"
+                )
                 return pd.DataFrame()
 
         # 股价站上MA20
@@ -185,22 +194,34 @@ class TrendStrategy(BaseStrategy):
 
         return scores.clip(0, 100)
 
-    def _calculate_indicators_by_symbol(self, df: pd.DataFrame) -> pd.DataFrame:
+    def _calculate_indicators_by_symbol(
+        self, df: pd.DataFrame, code_col: str = "code"
+    ) -> pd.DataFrame:
         """
-        按股票代码分组计算技术指标
+        按股票代码分组计算技术指标，并只保留每只股票的**最后一行**
+
+        输入是长表（一只股票多行），输出是截面（一只股票一行），
+        这样才能直接进入后续的横截面筛选逻辑。
 
         Args:
-            df: 包含多只股票数据的DataFrame
+            df: 包含多只股票历史数据的长表
+            code_col: 股票代码列名（code 或 symbol）
 
         Returns:
-            添加了技术指标的DataFrame
+            每只股票一行的截面 DataFrame，附带 MA/MACD 等指标
         """
         result_list = []
 
-        for symbol in df["symbol"].unique():
-            stock_df = df[df["symbol"] == symbol].copy()
+        for code, stock_df in df.groupby(code_col, sort=False):
+            stock_df = stock_df.sort_values("date").copy() if "date" in stock_df.columns else stock_df.copy()
+            if len(stock_df) < 2:
+                continue
             stock_df = TechnicalIndicators.add_all_indicators(stock_df)
-            result_list.append(stock_df)
+            # 只取最后一行：指标基于历史序列算出，但筛选是针对"当前"截面
+            result_list.append(stock_df.iloc[[-1]])
+
+        if not result_list:
+            return pd.DataFrame()
 
         return pd.concat(result_list, ignore_index=True)
 

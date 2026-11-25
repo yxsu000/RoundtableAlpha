@@ -52,7 +52,7 @@ class DataSourceProtocol(Protocol):
         """
         ...
 
-    def get_stock_info(self, code: str, date: Any = None) -> Dict[str, Any]:
+    def get_stock_info(self, code: str, date_: Any = None) -> Dict[str, Any]:
         """
         获取股票基本信息（标准化输出）
 
@@ -81,7 +81,7 @@ class DataSourceProtocol(Protocol):
         获取全部股票列表
 
         Returns:
-            DataFrame，列包含: name, symbol
+            DataFrame，列包含: code, name, exchange, industry
         """
         ...
 
@@ -107,11 +107,25 @@ class DataSourceProtocol(Protocol):
 
     # --- 市场数据 ---
 
-    def get_market_daily(self, date: Any = None) -> pd.DataFrame:
+    def get_stocks_daily(
+        self,
+        codes: List[str],
+        start_date: Any = None,
+        end_date: Any = None,
+    ) -> Dict[str, pd.DataFrame]:
+        """
+        批量获取多只股票日K
+
+        Returns:
+            {code: DataFrame}，只包含有数据的股票
+        """
+        ...
+
+    def get_market_daily(self, target_date: Any = None) -> pd.DataFrame:
         """获取某日全市场行情快照"""
         ...
 
-    def get_market_statistics(self, date: Any = None) -> Dict[str, Any]:
+    def get_market_statistics(self, target_date: Any = None) -> Dict[str, Any]:
         """
         获取市场统计数据
 

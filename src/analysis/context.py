@@ -100,7 +100,8 @@ class AnalysisContext:
         if self.technical:
             data.update({
                 "price": self._safe_format(self.technical.get("price")),
-                "change_pct": self._safe_format(self.technical.get("change_pct"), "%", multiplier=100),
+                # change_pct 来自 fact_stock_daily，已是百分数，不再乘 100
+                "change_pct": self._safe_format(self.technical.get("change_pct"), "%"),
                 "volume": self._safe_format_volume(self.technical.get("volume")),
             })
 
@@ -179,6 +180,7 @@ class AnalysisContext:
             })
 
             turnover = self.volume_price.get("turnover", {})
+            # current_turnover 取自 df["turnover"]，是小数比率（0.0024 = 0.24%），展示需 ×100
             if turnover.get("current_turnover"):
                 data["turnover_rate"] = f"{turnover['current_turnover']*100:.2f}%"
             else:
@@ -202,7 +204,8 @@ class AnalysisContext:
             data.update({
                 "pe": self._safe_format(self.fundamental.get("pe")),
                 "pb": self._safe_format(self.fundamental.get("pb")),
-                "roe": self._safe_format(self.fundamental.get("roe"), "%", multiplier=100),
+                # roe 来自财务指标表，列名自带 (%)，已是百分数
+                "roe": self._safe_format(self.fundamental.get("roe"), "%"),
                 "valuation": self.fundamental.get("evaluation", "N/A"),
             })
 
@@ -234,7 +237,7 @@ class AnalysisContext:
         # 价格
         if self.technical.get("price"):
             price = self.technical["price"]
-            change = self.technical.get("change_pct", 0) * 100
+            change = self.technical.get("change_pct", 0)
             change_str = f"+{change:.2f}%" if change >= 0 else f"{change:.2f}%"
             parts.append(f"价格: {price:.2f}元 ({change_str})")
 
@@ -273,7 +276,7 @@ class AnalysisContext:
             lines.append("\n【技术面】")
             lines.append(f"  价格: {self._safe_format(self.technical.get('price'))}元")
             if self.technical.get("change_pct"):
-                lines.append(f"  涨跌幅: {self.technical['change_pct']*100:.2f}%")
+                lines.append(f"  涨跌幅: {self.technical['change_pct']:+.2f}%")
 
             ma = self.technical.get("ma", {})
             lines.append(f"  均线: MA5={self._safe_format(ma.get('ma5'))}, MA10={self._safe_format(ma.get('ma10'))}, "

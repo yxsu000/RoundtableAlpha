@@ -133,7 +133,14 @@ class AnalysisPipeline:
 
         try:
             screened = self.screener.screen(strategy, market_data)
-            result.screened_codes = screened["symbol"].tolist()[:top_n] if "symbol" in screened.columns else []
+            # 筛选结果的股票代码列名是 code（不是 symbol）
+            if "code" in screened.columns:
+                result.screened_codes = screened["code"].astype(str).tolist()[:top_n]
+            elif "symbol" in screened.columns:
+                result.screened_codes = screened["symbol"].astype(str).tolist()[:top_n]
+            else:
+                result.screened_codes = []
+                logger.warning("[Pipeline] 筛选结果缺少 code 列，无法进入分析阶段")
             result.screened_count = len(screened)
             logger.info(f"[Pipeline] 筛选完成: {result.screened_count} 只候选")
         except Exception as e:

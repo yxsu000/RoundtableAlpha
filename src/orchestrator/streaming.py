@@ -134,6 +134,10 @@ class StreamingWorkflow(AnalysisWorkflow):
         # 初始化状态
         state = create_initial_state(stock_code, stock_name)
 
+        # 先清空上一轮的状态：失败时若不清空，
+        # 上层读到的会是上一次成功分析的完整报告（跨股票串号）。
+        self._state = {}
+
         try:
             # ===== Step 1: 分析师团队 =====
             yield self._emit(
@@ -268,11 +272,11 @@ class StreamingWorkflow(AnalysisWorkflow):
                 message="分析完成"
             )
 
-            # 保存内部状态
-            self._state = dict(state)
-
         except Exception as e:
             logger.error(f"流式分析失败: {e}")
+            # 把错误写入状态，供上层（工具层）判断本次分析是否真的成功。
+            # 否则上层只能拿到一份空报告，误判为"分析完成"。
+            state["error"] = f"{type(e).__name__}: {e}"
 
             yield self._emit(
                 stage="workflow",
@@ -281,6 +285,10 @@ class StreamingWorkflow(AnalysisWorkflow):
             )
 
         logger.info(f"流式分析完成: {stock_code}")
+
+        # 成功与失败路径都要落状态：失败时 state 里带 error，
+        # 上层据此判断成败。若只在成功路径写，失败会残留上一次的旧报告。
+        self._state = dict(state)
         return dict(state)
 
     def _run_debate_streaming(self, state: Dict) -> Iterator[StreamEvent]:

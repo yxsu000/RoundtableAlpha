@@ -82,6 +82,7 @@ class DailyUpdatePipeline:
         trade_date: Optional[str] = None,
         codes: Optional[List[str]] = None,
         workers: int = None,  # 保留参数兼容性
+        start_date: Optional[str] = None,
     ) -> Dict:
         """
         执行每日增量更新（并发）
@@ -90,6 +91,8 @@ class DailyUpdatePipeline:
             trade_date: 指定更新日期（默认今天）
             codes: 指定股票列表（None=dim_stock 全部）
             workers: 忽略（使用构造函数的 workers）
+            start_date: 显式指定拉取起始日期。为 None 时按"trade_date 前 5 天"拉取；
+                        补历史空档时传此参数（如中断两个月后补齐）
 
         Returns:
             更新结果摘要
@@ -135,12 +138,24 @@ class DailyUpdatePipeline:
 
             # 拉取日期范围
             dt = datetime.strptime(trade_date, "%Y-%m-%d")
-            fetch_start = (dt - timedelta(days=5)).strftime("%Y-%m-%d")
+            if start_date:
+                # 显式补档：从这个日期开始保留，覆盖中间所有交易日
+                filter_start = start_date
+            else:
+                # 常规每日更新：往回取 5 天做重叠，防止漏数
+                filter_start = (dt - timedelta(days=5)).strftime("%Y-%m-%d")
+
+            # 实际拉取起点再往前推 10 天。原因：采集器的 pct_change 是拿
+            # 本次返回窗口内的 close 做 diff 得到的，窗口第一行没有前收盘价，
+            # 必然是 NaN。多取 10 天，让"要保留的第一天"也有前收盘价。
+            fs_dt = datetime.strptime(filter_start, "%Y-%m-%d")
+            fetch_start = (fs_dt - timedelta(days=10)).strftime("%Y-%m-%d")
             fetch_end = trade_date
 
             logger.info(
                 f"开始每日更新: {len(stock_codes)} 只股票, "
-                f"日期 {trade_date}, {self.workers} 线程并发"
+                f"拉取 {fetch_start} ~ {fetch_end}（保留 {filter_start} 起）, "
+                f"{self.workers} 线程并发"
             )
 
             updated = 0
@@ -157,7 +172,12 @@ class DailyUpdatePipeline:
                     if df is not None and not df.empty:
                         df = self.cleaner.clean_daily(df)
                         df["date"] = pd.to_datetime(df["date"])
-                        target_df = df[df["date"] == pd.Timestamp(trade_date)]
+                        # 保留区间的数据（原实现只留 trade_date 一天，
+                        # 导致传 start_date 补历史空档时中间日期被全部丢弃）
+                        target_df = df[
+                            (df["date"] >= pd.Timestamp(filter_start))
+                            & (df["date"] <= pd.Timestamp(trade_date))
+                        ]
                         if target_df.empty:
                             return (code, None, "skip")
                         target_df = target_df.copy()
@@ -187,7 +207,9 @@ class DailyUpdatePipeline:
                         consecutive_failures = 0
                     else:
                         # AKShare 失败，尝试 BaoStock 兜底
-                        bs_df = self._try_baostock(code, fetch_start, fetch_end, trade_date)
+                        bs_df = self._try_baostock(
+                            code, fetch_start, fetch_end, trade_date, filter_start
+                        )
                         if bs_df is not None:
                             with self._db_lock:
                                 self._write_buffer.append(bs_df)
@@ -265,15 +287,26 @@ class DailyUpdatePipeline:
         self._write_buffer = []
 
     def _try_baostock(
-        self, code: str, start_date: str, end_date: str, trade_date: str
+        self, code: str, start_date: str, end_date: str, trade_date: str,
+        filter_start: Optional[str] = None,
     ) -> Optional[pd.DataFrame]:
-        """BaoStock 兜底"""
+        """
+        BaoStock 兜底
+
+        Args:
+            start_date: 实际拉取起点（比 filter_start 更早，用于算首日 pct_change）
+            filter_start: 要保留的起点，默认与 start_date 相同
+        """
+        keep_from = filter_start or start_date
         try:
             df = self.bs_collector.get_stock_daily(code, start_date, end_date)
             if df is not None and not df.empty:
                 df = self.cleaner.clean_daily(df)
                 df["date"] = pd.to_datetime(df["date"])
-                target_df = df[df["date"] == pd.Timestamp(trade_date)]
+                target_df = df[
+                    (df["date"] >= pd.Timestamp(keep_from))
+                    & (df["date"] <= pd.Timestamp(trade_date))
+                ]
                 if not target_df.empty:
                     target_df = target_df.copy()
                     target_df["code"] = code

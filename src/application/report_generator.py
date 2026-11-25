@@ -224,7 +224,8 @@ class LLMReportGenerator:
         for ctx in contexts[:10]:  # 最多10只
             change_pct = ctx.technical.get("change_pct", 0)
             if isinstance(change_pct, (int, float)):
-                change_str = f"+{change_pct*100:.2f}%" if change_pct >= 0 else f"{change_pct*100:.2f}%"
+                # change_pct 已是百分数
+                change_str = f"+{change_pct:.2f}%" if change_pct >= 0 else f"{change_pct:.2f}%"
             else:
                 change_str = "N/A"
 

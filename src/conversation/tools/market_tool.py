@@ -89,25 +89,36 @@ class MarketOverviewTool(BaseTool):
             return ToolResult(success=False, message=f"获取市场概览过程中出错: {str(e)}")
 
     def _get_distribution(self) -> Dict[str, int]:
-        """获取涨跌幅分布"""
-        import pandas as pd
+        """
+        获取涨跌幅分布
+
+        单位说明：pct_change 入库即百分数（20.02 表示 +20.02%），
+        因此阈值必须用百分数口径（9.9 / 5 / 0），不能用小数（0.095 / 0.05）。
+        口径与 DuckDBWarehouseAdapter.get_market_statistics 的 SQL 保持一致。
+        """
         try:
             latest_date = self.adapter.get_latest_trading_date()
-            market_data = self.adapter.get_market_daily(date=latest_date)
+            if latest_date is None:
+                return {}
+            try:
+                market_data = self.adapter.get_market_daily(target_date=latest_date)
+            except TypeError:
+                # 兼容自定义 adapter 的旧签名
+                market_data = self.adapter.get_market_daily(latest_date)
 
-            if market_data.empty:
+            if market_data.empty or "pct_change" not in market_data.columns:
                 return {}
 
-            pct_change = market_data["pct_change"]
+            pct_change = market_data["pct_change"].dropna()
 
             distribution = {
-                "涨停": int((pct_change > 0.095).sum()),
-                "涨幅5-9%": int(((pct_change > 0.05) & (pct_change <= 0.095)).sum()),
-                "涨幅0-5%": int(((pct_change > 0) & (pct_change <= 0.05)).sum()),
+                "涨停": int((pct_change >= 9.9).sum()),
+                "涨幅5-9%": int(((pct_change > 5) & (pct_change < 9.9)).sum()),
+                "涨幅0-5%": int(((pct_change > 0) & (pct_change <= 5)).sum()),
                 "平盘": int((pct_change == 0).sum()),
-                "跌幅0-5%": int(((pct_change < 0) & (pct_change >= -0.05)).sum()),
-                "跌幅5-9%": int(((pct_change < -0.05) & (pct_change >= -0.095)).sum()),
-                "跌停": int((pct_change < -0.095).sum()),
+                "跌幅0-5%": int(((pct_change < 0) & (pct_change >= -5)).sum()),
+                "跌幅5-9%": int(((pct_change < -5) & (pct_change > -9.9)).sum()),
+                "跌停": int((pct_change <= -9.9).sum()),
             }
 
             return distribution
@@ -149,7 +160,8 @@ class MarketOverviewTool(BaseTool):
 
         lines.append(f"\n【市场情绪】")
         lines.append(f"  涨跌比: {ratio:.2f}")
-        lines.append(f"  平均涨幅: {avg_pct*100:+.2f}%")
+        # avg_pct_change 来自 AVG(pct_change)，已是百分数
+        lines.append(f"  平均涨幅: {avg_pct:+.2f}%")
 
         if ratio > 1.5:
             mood = "偏暖 [WARM]"

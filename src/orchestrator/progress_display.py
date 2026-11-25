@@ -266,14 +266,19 @@ class RichProgressDisplay:
     def _print_summary(self, elapsed: float):
         """打印结果摘要"""
         self.console.print("")
+        # 有错误时不要再显示绿色的"分析完成"，避免与失败状态自相矛盾
+        if self.error_message:
+            self.console.print(Panel(
+                f"[bold red]分析中止[/bold red] - 耗时 {elapsed:.1f} 秒",
+                style="red"
+            ))
+            self.console.print(f"[red]错误: {self.error_message}[/red]")
+            return
+
         self.console.print(Panel(
             f"[bold]分析完成[/bold] - 耗时 {elapsed:.1f} 秒",
             style="green"
         ))
-
-        if self.error_message:
-            self.console.print(f"[red]错误: {self.error_message}[/red]")
-            return
 
         # 显示关键结果
         if self.final_result:

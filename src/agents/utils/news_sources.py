@@ -11,12 +11,16 @@
 from __future__ import annotations
 
 import os
+import re
 import time
+from datetime import date, datetime, timedelta
 from typing import Any, Dict, List, Optional
+from zoneinfo import ZoneInfo
 
 import requests
 
 from src.config import config
+from src.utils.cache import MemoryCache
 from src.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -24,6 +28,38 @@ logger = get_logger(__name__)
 DEFAULT_BASE_URL = "https://api.deepseek.com"
 _MAX_QUERY_CHARS = 128
 _RETRYABLE_STATUS = {408, 429, 500, 502, 503, 504}
+
+_CN_TZ = ZoneInfo("Asia/Shanghai")
+_DATE_UNKNOWN = "日期未知"
+
+# 相关性排序：强相关在前
+_RELEVANCE_ORDER = {"strong": 0, "medium": 1, "weak": 2}
+
+# 行情页/门户页：相关性分（rerank_score）与真新闻无差别（实测 2.39 vs 2.42），只能按 URL 与标题排除
+_NOISE_URL_PARTS = (
+    "investing.com/equities/",
+    "tradingview.com/symbols/",
+    "finance.yahoo.com/quote/",
+    "xueqiu.com/S/",
+    "quote.eastmoney.com",
+    "szse.cn/certificate/individual",
+)
+_NOISE_TITLE_KEYWORDS = (
+    "行情走势",
+    "行情中心",
+    "个股概览",
+    "个股产品",
+    "最新价格行情",
+    "实时走势",
+    "股票价格和图表",
+    "股價",
+)
+
+# 标题里形如 "（sz300308）" / "(300308.SZ)" 的标识；实测有小写前缀，必须忽略大小写
+_STOCK_TOKEN = re.compile(r"[（(]?(?:SH|SZ|BJ)?\d{6}(?:\.[A-Z]+)?[)）]?", re.IGNORECASE)
+
+_CACHE_UNSET = object()          # 尚未创建
+_cache: Any = _CACHE_UNSET       # None 表示显式关闭缓存
 
 
 class NewsSearchError(Exception):
@@ -132,3 +168,231 @@ class DeepSeekSearchClient:
             )
 
         raise NewsSearchError("搜索失败：重试后仍未成功")
+
+
+# ==================== 查询构造 ====================
+
+def _after_clause(lookback_days: int, as_of: date) -> str:
+    return f"after:{(as_of - timedelta(days=int(lookback_days))).strftime('%Y-%m-%d')}"
+
+
+def build_stock_query(stock_name: str, code: str, lookback_days: int, as_of: date) -> str:
+    """个股新闻查询：中文 + 近 N 天（搜索语法由服务端支持）"""
+    who = stock_name or code
+    return f"{who} {code} lang:zh {_after_clause(lookback_days, as_of)}".replace("  ", " ").strip()
+
+
+def build_industry_query(industry: str, lookback_days: int, as_of: date) -> str:
+    """行业动态查询：现有管线完全没有这一维度"""
+    return f"{industry} 板块 行业动态 lang:zh {_after_clause(lookback_days, as_of)}".strip()
+
+
+# ==================== 过滤 / 转换 / 去重 ====================
+
+def _normalize_title(title: str, stock_name: str, code: str) -> str:
+    text = title or ""
+    if stock_name:
+        text = text.replace(stock_name, "")
+    if code:
+        text = text.replace(code, "")
+    text = _STOCK_TOKEN.sub("", text)
+    return re.sub(r"[^\u4e00-\u9fffA-Za-z0-9]", "", text)
+
+
+def is_noise(hit: Dict[str, Any], stock_name: str = "", code: str = "") -> bool:
+    """行情页 / 门户页 / 纯代码标题：实测会混在真新闻里且分数不低"""
+    url = str(hit.get("url") or "")
+    if any(part in url for part in _NOISE_URL_PARTS):
+        return True
+
+    title = str(hit.get("title") or "")
+    if any(keyword in title for keyword in _NOISE_TITLE_KEYWORDS):
+        return True
+
+    if (stock_name or code) and not _normalize_title(title, stock_name, code):
+        return True
+
+    return False
+
+
+def _publish_time(raw: Optional[str]) -> str:
+    """UTC RFC3339 → Asia/Shanghai 的 YYYY-MM-DD HH:MM；缺失或无法解析时写「日期未知」"""
+    if not raw:
+        return _DATE_UNKNOWN
+    try:
+        moment = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+    except ValueError:
+        return _DATE_UNKNOWN
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=_CN_TZ)
+    return moment.astimezone(_CN_TZ).strftime("%Y-%m-%d %H:%M")
+
+
+def _relevance(title: str, content: str, stock_name: str, code: str) -> str:
+    if stock_name and stock_name in title:
+        return "strong"
+    if (stock_name and stock_name in content) or (code and code in title) or (code and code in content):
+        return "medium"
+    return "weak"
+
+
+def to_news_item(hit: Dict[str, Any], stock_name: str, code: str) -> Dict[str, Any]:
+    """把搜索结果转成与现有 AKShare 新闻同形状的条目"""
+    title = str(hit.get("title") or "").strip()
+    content = str(hit.get("summary") or hit.get("snippet") or "")[:300]
+    return {
+        "title": title,
+        "content": content,
+        "source": str(hit.get("site_name") or "未知来源"),
+        "publish_time": _publish_time(hit.get("date")),
+        "url": str(hit.get("url") or ""),
+        "relevance": _relevance(title, content, stock_name, code),
+        "date": hit.get("date"),
+        "authority": hit.get("authority"),
+        "rerank_score": hit.get("rerank_score"),
+    }
+
+
+def _is_duplicate(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
+    if a.get("url") and a.get("url") == b.get("url"):
+        return True
+    norm_a = _normalize_title(a.get("title", ""), "", "")
+    norm_b = _normalize_title(b.get("title", ""), "", "")
+    if not norm_a or not norm_b:
+        return False
+    shorter, longer = sorted((norm_a, norm_b), key=len)
+    return len(shorter) >= 6 and longer.startswith(shorter)
+
+
+def dedup(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """按 rerank_score 降序保留，去掉同一事件的多站转载"""
+    kept: List[Dict[str, Any]] = []
+    for item in sorted(items, key=lambda i: i.get("rerank_score") or 0, reverse=True):
+        if any(_is_duplicate(item, existing) for existing in kept):
+            continue
+        kept.append(item)
+    return kept
+
+
+def _sort_key(item: Dict[str, Any]):
+    """强相关优先；同级内有日期的按时间倒序，日期未知垫底"""
+    relevance = _RELEVANCE_ORDER.get(item.get("relevance"), 3)
+    raw = item.get("date")
+    if not raw:
+        return (relevance, 1, 0.0)
+    try:
+        moment = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+    except ValueError:
+        return (relevance, 1, 0.0)
+    return (relevance, 0, -moment.timestamp())
+
+
+# ==================== 缓存 ====================
+
+def set_news_cache(cache) -> None:
+    """注入缓存（传 None 关闭）；主要给测试用"""
+    global _cache
+    _cache = cache
+
+
+def _get_cache():
+    global _cache
+    if _cache is _CACHE_UNSET:
+        _cache = MemoryCache(max_size=200, default_ttl=_cfg("cache.expire.news_data", 1800))
+    return _cache
+
+
+# ==================== 对外接口 ====================
+
+def _search(
+    query: str,
+    *,
+    stock_name: str,
+    code: str,
+    ori_question: Optional[str],
+    client,
+    use_cache: bool,
+    extra: Dict[str, Any],
+) -> Dict[str, Any]:
+    max_results = int(_cfg("news.search.max_results", 10) or 10)
+    cache = _get_cache() if use_cache else None
+    cache_key = f"news:{query}:{max_results}"
+
+    if cache is not None:
+        cached = cache.get(cache_key)
+        if cached:
+            return cached
+
+    client = client or DeepSeekSearchClient.from_config()
+    if client is None:
+        return {"success": False, "message": "未配置新闻搜索（news.search）", "news": []}
+
+    try:
+        hits = client.search(query, count=max_results, ori_question=ori_question)
+    except NewsSearchError as exc:
+        logger.warning(f"新闻搜索失败: {exc}")
+        return {"success": False, "message": str(exc), "news": []}
+
+    items = [
+        to_news_item(hit, stock_name, code)
+        for hit in hits
+        if isinstance(hit, dict) and not is_noise(hit, stock_name, code)
+    ]
+    items = dedup(items)
+    items.sort(key=_sort_key)
+    items = items[:max_results]
+
+    if not items:
+        return {"success": False, "message": "未搜索到有效新闻", "news": []}
+
+    result = {"success": True, **extra, "news_count": len(items), "news": items}
+    if cache is not None:
+        cache.set(cache_key, result)
+    return result
+
+
+def search_stock_news(
+    code: str,
+    stock_name: str,
+    lookback_days: Optional[int] = None,
+    client=None,
+    use_cache: bool = True,
+) -> Dict[str, Any]:
+    """个股新闻（近 lookback_days 天，中文）"""
+    code = str(code).zfill(6)
+    days = int(lookback_days or _cfg("news.search.lookback_days", 14) or 14)
+    query = build_stock_query(stock_name, code, days, date.today())
+    ori_question = f"{stock_name or code}最近有什么利好或利空"
+    return _search(
+        query,
+        stock_name=stock_name,
+        code=code,
+        ori_question=ori_question,
+        client=client,
+        use_cache=use_cache,
+        extra={"code": code, "name": stock_name},
+    )
+
+
+def search_industry_news(
+    industry: str,
+    lookback_days: Optional[int] = None,
+    client=None,
+    use_cache: bool = True,
+) -> Dict[str, Any]:
+    """行业动态（板块景气度、产业链、政策）"""
+    industry = (industry or "").strip()
+    if not industry:
+        return {"success": False, "message": "缺少行业名称", "news": []}
+
+    days = int(lookback_days or _cfg("news.search.lookback_days", 14) or 14)
+    query = build_industry_query(industry, days, date.today())
+    return _search(
+        query,
+        stock_name="",
+        code="",
+        ori_question=f"{industry}板块近期有哪些值得关注的行业动态",
+        client=client,
+        use_cache=use_cache,
+        extra={"industry": industry},
+    )

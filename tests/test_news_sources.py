@@ -97,3 +97,92 @@ def test_from_config(monkeypatch):
     assert ns.DeepSeekSearchClient.from_config().api_key == "fallback-key"
     table["news.search.provider"] = "off"
     assert ns.DeepSeekSearchClient.from_config() is None            # 显式关闭
+
+
+# ==================== Task 2: 查询构造 / 过滤 / 去重 / 缓存 ====================
+
+def _hit(title, url, date_="2026-11-22T02:10:00+00:00", score=2.3, site="证券时报"):
+    return {"title": title, "url": url, "snippet": "短摘要", "summary": "长摘要", "content": "",
+            "site_name": site, "site_icon": None, "date": date_, "authority": 3, "rerank_score": score}
+
+
+REAL = _hit("中际旭创拟20亿元至40亿元回购A股股份", "https://a.com/1")
+DUP = _hit("中际旭创(300308.SZ)拟20亿元至40亿元回购A股股份 回购价不", "https://b.com/2", score=2.29)
+UNDATED = _hit("易中天集体发声", "https://c.com/3", date_=None)
+NOISE = [
+    _hit("中际旭创（sz300308）行情走势", "https://quote.eastmoney.com/sz300308.html", score=2.43),
+    _hit("深圳证券交易所-个股产品", "https://www.szse.cn/certificate/individual/index.html", score=2.39),
+    _hit("中际旭创_个股概览_股票价格_实时行情", "https://x.example.com/p", score=2.16),
+    _hit("300308 中际旭创", "https://x.eastmoney.com/300308", score=2.13),
+]
+
+
+@pytest.fixture(autouse=True)
+def _no_cache():
+    ns.set_news_cache(None)
+
+
+def test_build_queries():
+    assert ns.build_stock_query("中际旭创", "300308", 14, date(2026, 11, 25)) == "中际旭创 300308 lang:zh after:2026-11-11"
+    assert ns.build_industry_query("通信", 14, date(2026, 11, 25)) == "通信 板块 行业动态 lang:zh after:2026-11-11"
+
+
+def test_noise_detection():
+    assert [ns.is_noise(h, "中际旭创", "300308") for h in NOISE] == [True, True, True, True]
+    assert ns.is_noise(REAL, "中际旭创", "300308") is False
+
+
+def test_item_shape_and_timezone():
+    item = ns.to_news_item(REAL, "中际旭创", "300308")
+    assert set(item) == {"title", "content", "source", "publish_time", "url", "relevance",
+                         "date", "authority", "rerank_score"}
+    assert item["publish_time"] == "2026-11-22 10:10" and item["source"] == "证券时报"
+    assert item["relevance"] == "strong" and item["content"] == "长摘要"
+    assert ns.to_news_item(UNDATED, "中际旭创", "300308")["publish_time"] == "日期未知"
+
+
+def test_search_stock_news_filters_dedups_and_sorts(monkeypatch):
+    monkeypatch.setattr(ns, "_cfg", lambda k, d=None: {"cache.expire.news_data": 60}.get(k, d))  # max_results 走默认 10
+    s = FakeSession(FakeResponse(200, {"results": [*NOISE, DUP, UNDATED, REAL]}))
+    out = ns.search_stock_news("300308", "中际旭创", client=_client(s), lookback_days=14)
+    assert out["success"] is True and out["news_count"] == 2
+    assert [n["url"] for n in out["news"]] == ["https://a.com/1", "https://c.com/3"]
+    assert out["news"][0]["relevance"] == "strong"
+    assert "lang:zh after:" in s.calls[0]["json"]["query"] and s.calls[0]["json"]["count"] == 10
+
+
+def test_all_noise_is_failure_not_exception():
+    s = FakeSession(FakeResponse(200, {"results": NOISE}))
+    out = ns.search_stock_news("300308", "中际旭创", client=_client(s))
+    assert out == {"success": False, "message": "未搜索到有效新闻", "news": []}
+
+
+def test_dedup_merges_lowercase_code_and_site_suffix():
+    """标题取自 2026-11-25 对 300308 的真实搜索结果"""
+    a = ns.to_news_item(_hit("中际旭创（sz300308）拟20亿元至40亿元回购A股股份", "https://p.com/1", score=2.2), "中际旭创", "300308")
+    b = ns.to_news_item(_hit("中际旭创(300308.SZ)拟20亿元至40亿元回购A股股份 回购价不", "https://q.com/2", score=2.4), "中际旭创", "300308")
+    c = ns.to_news_item(_hit("“易中天”集体发声！", "https://r.com/3"), "中际旭创", "300308")
+    d = ns.to_news_item(_hit("“易中天”集体发声！ - - 金融时报", "https://s.com/4"), "中际旭创", "300308")
+    assert [i["url"] for i in ns.dedup([a, b, c, d])] == ["https://q.com/2", "https://r.com/3"]
+
+
+def test_empty_results_is_failure():
+    s = FakeSession(FakeResponse(200, {"results": []}))
+    out = ns.search_stock_news("300308", "中际旭创", client=_client(s))
+    assert out["success"] is False and out["news"] == []
+
+
+def test_api_error_degrades_to_failure():
+    s = FakeSession(FakeResponse(401, text="bad key"))
+    out = ns.search_stock_news("300308", "中际旭创", client=_client(s))
+    assert out["success"] is False and "401" in out["message"]
+
+
+def test_cache_hit_skips_network():
+    from src.utils.cache import MemoryCache
+    s = FakeSession(FakeResponse(200, {"results": [REAL]}))
+    ns.set_news_cache(MemoryCache(default_ttl=60))
+    client = _client(s)
+    ns.search_stock_news("300308", "中际旭创", client=client)
+    ns.search_stock_news("300308", "中际旭创", client=client)
+    assert len(s.calls) == 1

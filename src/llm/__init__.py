@@ -10,15 +10,11 @@ LLM模块
 
 from src.llm.base import BaseLLMClient
 from src.llm.openai_client import OpenAIClient
-from src.llm.claude_client import ClaudeClient
-from src.llm.qwen_client import QwenClient
 from src.llm.prompt_manager import PromptManager
 
 __all__ = [
     "BaseLLMClient",
     "OpenAIClient",
-    "ClaudeClient",
-    "QwenClient",
     "PromptManager",
     "create_llm_client",
     "create_llm_pair",
@@ -40,10 +36,9 @@ def create_llm_client(
             - "custom": 自定义服务（推荐，使用您自己的API）
             - "openai": OpenAI GPT系列
             - "deepseek": DeepSeek
-            - "qwen": 通义千问
             - "kimi": Kimi（月之暗面）
-            - "claude": Claude
             - "minimax": Minimax
+            - 其余厂商：用 provider="custom" + base_url（OpenAI 兼容协议）
             - None: 自动从环境变量读取（推荐）
         api_key: API密钥
         model: 模型名称
@@ -135,7 +130,6 @@ def create_llm_client(
         # 自动检测可用的API Key
         for p, env_key in [
             ("deepseek", "DEEPSEEK_API_KEY"),
-            ("qwen", "QWEN_API_KEY"),
             ("kimi", "KIMI_API_KEY"),
             ("openai", "OPENAI_API_KEY"),
         ]:
@@ -163,11 +157,6 @@ def create_llm_client(
             "default_model": "deepseek-chat",
             "env_key": "DEEPSEEK_API_KEY"
         },
-        "qwen": {
-            "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
-            "default_model": "qwen-plus",
-            "env_key": "QWEN_API_KEY"
-        },
         "kimi": {
             "base_url": "https://api.moonshot.cn/v1",
             "default_model": "moonshot-v1-8k",
@@ -177,11 +166,6 @@ def create_llm_client(
             "base_url": "https://api.minimax.chat/v1",
             "default_model": "abab6.5-chat",
             "env_key": "MINIMAX_API_KEY"
-        },
-        "claude": {
-            "base_url": None,
-            "default_model": "claude-3-sonnet-20240229",
-            "env_key": "ANTHROPIC_API_KEY"
         },
     }
 
@@ -208,19 +192,13 @@ def create_llm_client(
     if base_url is None:
         base_url = config["base_url"]
 
-    # 创建客户端
-    if provider == "claude":
-        return ClaudeClient(api_key=api_key, model=model, **kwargs)
-    elif provider == "qwen":
-        return QwenClient(api_key=api_key, model=model, **kwargs)
-    else:
-        # OpenAI兼容的客户端
-        return OpenAIClient(
-            api_key=api_key,
-            model=model,
-            base_url=base_url,
-            **kwargs
-        )
+    # 创建客户端（所有预置厂商都走 OpenAI 兼容协议）
+    return OpenAIClient(
+        api_key=api_key,
+        model=model,
+        base_url=base_url,
+        **kwargs
+    )
 
 
 def list_available_models() -> dict:
@@ -245,11 +223,9 @@ def list_available_models() -> dict:
     # 检查预设提供商
     providers = {
         "deepseek": "DEEPSEEK_API_KEY",
-        "qwen": "QWEN_API_KEY",
         "kimi": "KIMI_API_KEY",
         "openai": "OPENAI_API_KEY",
         "minimax": "MINIMAX_API_KEY",
-        "claude": "ANTHROPIC_API_KEY",
     }
 
     for name, env_key in providers.items():

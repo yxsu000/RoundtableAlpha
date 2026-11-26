@@ -16,6 +16,8 @@ DELETED_PATHS: list[str] = [
     "src/utils/helpers.py",
     "src/data/storage",
     "src/conversation/utils/formatter.py",
+    "src/llm/claude_client.py",
+    "src/llm/qwen_client.py",
 ]
 
 
@@ -32,3 +34,15 @@ def test_dead_paths_absent(rel):
 def test_no_stale_pyc_in_legacy_dirs():
     assert list(ROOT.glob("src/agent/**/*.pyc")) == []
     assert list(ROOT.glob("src/analysis/llm/**/*.pyc")) == []
+
+
+def test_removed_providers_rejected(monkeypatch):
+    from src.llm import create_llm_client
+
+    # 这两个变量存在时 create_llm_client 会走"方式1"直接返回，不校验 provider
+    monkeypatch.delenv("LLM_API_KEY", raising=False)
+    monkeypatch.delenv("LLM_BASE_URL", raising=False)
+
+    for provider in ("claude", "qwen"):
+        with pytest.raises(ValueError, match="不支持的LLM提供商"):
+            create_llm_client(provider=provider, api_key="x", model="y")

@@ -16,7 +16,6 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from src.agents.researchers import BullResearcher, BearResearcher, ResearchManager, DebateCoordinator
 from src.agents.base import AgentResult
-from src.llm import QwenClient
 from src.memory import ExperienceMemory
 from src.utils.logger import get_logger
 

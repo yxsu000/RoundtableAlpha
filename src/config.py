@@ -122,16 +122,6 @@ class Config:
             self._config.setdefault("llm", {}).setdefault("openai", {})
             self._config["llm"]["openai"]["api_key"] = os.getenv("OPENAI_API_KEY")
 
-        # Claude
-        if os.getenv("ANTHROPIC_API_KEY"):
-            self._config.setdefault("llm", {}).setdefault("claude", {})
-            self._config["llm"]["claude"]["api_key"] = os.getenv("ANTHROPIC_API_KEY")
-
-        # Qwen
-        if os.getenv("QWEN_API_KEY"):
-            self._config.setdefault("llm", {}).setdefault("qwen", {})
-            self._config["llm"]["qwen"]["api_key"] = os.getenv("QWEN_API_KEY")
-
         # Tushare
         if os.getenv("TUSHARE_TOKEN"):
             self._config.setdefault("data_sources", {}).setdefault("tushare", {})

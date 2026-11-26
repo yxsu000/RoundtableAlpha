@@ -253,37 +253,3 @@ class PromptManager:
             f.write(template)
 
         logger.info(f"模板已保存: {file_path}")
-
-
-def create_llm_client(
-    provider: str = "openai",
-    **kwargs
-) -> Any:
-    """
-    创建LLM客户端工厂函数
-
-    Args:
-        provider: 提供商名称 (openai, claude, qwen, deepseek)
-        **kwargs: 客户端参数
-
-    Returns:
-        LLM客户端实例
-    """
-    from src.llm.openai_client import OpenAIClient
-    from src.llm.claude_client import ClaudeClient
-    from src.llm.qwen_client import QwenClient
-
-    clients = {
-        "openai": OpenAIClient,
-        "claude": ClaudeClient,
-        "qwen": QwenClient,
-        "deepseek": lambda **kw: OpenAIClient(
-            base_url="https://api.deepseek.com",
-            **kw
-        ),
-    }
-
-    if provider not in clients:
-        raise ValueError(f"不支持的LLM提供商: {provider}")
-
-    return clients[provider](**kwargs)

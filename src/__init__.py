@@ -40,7 +40,7 @@ from src.application import (
 )
 
 # LLM层
-from src.llm import OpenAIClient, ClaudeClient, QwenClient, PromptManager
+from src.llm import OpenAIClient, PromptManager
 
 __all__ = [
     # 数据
@@ -59,7 +59,5 @@ __all__ = [
     "AnalysisPipeline",
     # LLM
     "OpenAIClient",
-    "ClaudeClient",
-    "QwenClient",
     "PromptManager",
 ]

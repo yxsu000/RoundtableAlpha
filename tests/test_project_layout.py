@@ -18,6 +18,7 @@ DELETED_PATHS: list[str] = [
     "src/conversation/utils/formatter.py",
     "src/llm/claude_client.py",
     "src/llm/qwen_client.py",
+    "src/application/chat_engine.py",
 ]
 
 

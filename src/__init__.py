@@ -35,7 +35,6 @@ from src.analysis import (
 from src.application import (
     LLMStockAnalyzer,
     LLMReportGenerator,
-    StockChatEngine,
     AnalysisPipeline,
 )
 
@@ -55,7 +54,6 @@ __all__ = [
     # 应用编排
     "LLMStockAnalyzer",
     "LLMReportGenerator",
-    "StockChatEngine",
     "AnalysisPipeline",
     # LLM
     "OpenAIClient",

@@ -125,3 +125,62 @@ def test_render_events_sorts_escapes_and_marks_ungrounded():
     only_lists = ne.render_events([], ["订单波动"], [])
     assert "| 日期 |" not in only_lists and "**风险点**: 订单波动" in only_lists
     assert ne.render_events([], [], []) == ""
+
+
+# ==================== Task 3: 新闻分析师接入 ====================
+
+from tests.fakes import CapturingLLM, FakeAdapter
+from src.agents.analysts.news_analyst import NewsAnalyst
+
+
+class _AdapterWithIndustry(FakeAdapter):
+    def get_stock_info(self, code, date_=None):
+        return {**super().get_stock_info(code, date_), "industry": "通信"}
+
+
+FENCE = "`" * 3      # 模型输出两侧的 json 围栏；用反引号拼出来，直接写会把本文档的代码块截断
+REPLY_EVENTS = (FENCE + 'json\n{"overall_sentiment":"mixed","overall_score":60,"confidence":0.7,'
+                '"dimension_scores":{"news":65,"announcement":40},'
+                '"key_events":['
+                '{"title":"拟20亿元至40亿元回购A股股份","source":"news","sentiment":"positive",'
+                '"impact":"high","duration":"short"},'
+                '{"title":"推出大额回购计划","source":"news","sentiment":"positive",'
+                '"impact":"high","duration":"short"}],'
+                '"risk_factors":["订单波动"],"catalysts":["下月财报"],"summary":"多空混杂"}\n' + FENCE)
+
+
+def _run_news_analyst(monkeypatch, reply, multi=MULTI_FULL):
+    import src.agents.analysts.news_analyst as mod
+    monkeypatch.setattr(mod, "get_multi_source_news_data",
+                        lambda code, stock_name="", industry="", **kwargs: multi)
+    llm = CapturingLLM(reply)
+    result = NewsAnalyst("x", llm, _AdapterWithIndustry()).execute(
+        {"stock_code": "300308", "stock_name": "中际旭创"})
+    return llm, result
+
+
+def test_news_analyst_metadata_carries_facts_events_and_lists(monkeypatch):
+    llm, result = _run_news_analyst(monkeypatch, REPLY_EVENTS)
+    assert result.metadata["facts"]["news_count"] == 3
+    assert result.metadata["facts"]["report_rating_distribution"] == "买入5、增持1"
+    events = result.metadata["events"]
+    assert [e["grounded"] for e in events] == [True, False] and events[0]["date"] == "2026-11-24"
+    assert result.metadata["risk_factors"] == ["订单波动"]
+    assert result.metadata["catalysts"] == ["下月财报"]
+    assert "不可信的第三方文本" in NewsAnalyst.SYSTEM_PROMPT
+    assert "评级分布：买入5、增持1" in llm.prompts[0]
+    assert result.metadata["signals"]          # 原有键不受影响
+
+
+def test_news_report_content_no_longer_renders_events(monkeypatch):
+    _, result = _run_news_analyst(monkeypatch, REPLY_EVENTS)
+    assert "#### 关键事件" not in result.content
+    assert "#### 风险因素" not in result.content and "#### 潜在催化剂" not in result.content
+    assert "数据完整度**: 3/3" in result.content and "#### 核心摘要" in result.content
+
+
+def test_news_analyst_failed_parse_has_facts_but_no_events(monkeypatch):
+    _, result = _run_news_analyst(monkeypatch, "模型这次没有输出 JSON")
+    assert result.metadata["facts"]["notice_total"] == 7
+    assert result.metadata["events"] == [] and result.metadata["risk_factors"] == []
+    assert "未能形成可靠的结构化新闻判断" in result.content

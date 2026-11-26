@@ -108,6 +108,19 @@ def test_attach_evidence_matches_paraphrase_by_shared_phrase():
     assert events[0]["date"] == "2026-10-28" and events[0]["source"] == "研报·中信证券"
 
 
+def test_attach_evidence_drops_duplicate_events_for_same_article():
+    """同一篇文章被模型拆成两条事件时只保留第一条（实测 300308 把回购文章拆成两条）"""
+    twice = [
+        {"title": "完成近50亿元回购两个月，中际旭创再推最高40亿元回购方案", "source": "news",
+         "sentiment": "positive", "impact": "high", "duration": "medium"},
+        {"title": "再推最高40亿元回购方案", "source": "news",
+         "sentiment": "positive", "impact": "medium", "duration": "short"},
+    ]
+    events = ne.attach_evidence(twice, ne.collect_evidence(MULTI_FULL))
+    assert len(events) == 1
+    assert events[0]["grounded"] is True and events[0]["impact"] == "高"
+
+
 def test_attach_evidence_tolerates_malformed_model_output():
     assert ne.attach_evidence(None, []) == []
     assert ne.attach_evidence("不是列表", ne.collect_evidence(MULTI_FULL)) == []

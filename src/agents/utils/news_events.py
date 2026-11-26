@@ -145,10 +145,12 @@ def attach_evidence(key_events: Any, evidence: List[Dict[str, Any]]) -> List[Dic
 
     命中：标题/日期/来源取原文（可核对），grounded=True；
     未命中：保留模型标题，日期留空，grounded=False（渲染成「未匹配到原文」）。
-    最多 5 条，保持模型给出的顺序。
+    最多 5 条，保持模型给出的顺序；同一原文被拆成多条时只保留第一条
+    （实测 300308 把一篇回购文章拆成了"整体"和"方案"两条）。
     """
     events: List[Dict[str, Any]] = []
     candidates = key_events if isinstance(key_events, list) else []
+    seen = set()
 
     for event in candidates[:5]:
         if not isinstance(event, dict):
@@ -173,6 +175,11 @@ def attach_evidence(key_events: Any, evidence: List[Dict[str, Any]]) -> List[Dic
         row["sentiment"] = SENTIMENT_LABELS.get(event.get("sentiment"), "中性")
         row["impact"] = IMPACT_LABELS.get(event.get("impact"), "中")
         row["duration"] = DURATION_LABELS.get(event.get("duration"), "短期")
+
+        key = (row["title"], row["source"], row["date"])
+        if key in seen:
+            continue
+        seen.add(key)
         events.append(row)
 
     return events

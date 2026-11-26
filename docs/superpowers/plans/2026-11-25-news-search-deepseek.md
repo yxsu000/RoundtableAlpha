@@ -608,6 +608,7 @@ Commit: `git add src/agents/analysts/news_analyst.py docs/deep_analysis_issues_2
 ## 不在本计划范围（完成后再议）
 
 - 新闻分析师的确定性数字（新闻条数、研报评级分布、公告数量）进入 `facts` 快照；结构化输出改走 `chat_with_system_structured` + Pydantic。属于「新闻对报告的作用」的讨论。
+  > 2026-11-26：facts 化与事件区块已由 `2026-11-26-news-role-in-report.md` 完成；引用式结构化输出（evidence_id + Pydantic）另行计划。
 - 用 DeepSeek Fetch API 抓取重点新闻正文（目前只用 600~800 字的 `summary`）。
 - 冷启动时的行业名依赖 `get_stock_info.industry`；该字段缺失的股票不会有行业段。
 

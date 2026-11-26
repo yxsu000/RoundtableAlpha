@@ -96,6 +96,18 @@ def test_attach_evidence_grounds_fills_and_flags():
     assert (events[2]["title"], events[2]["date"], events[2]["source"]) == ("推出大额回购计划", None, "新闻")
 
 
+def test_attach_evidence_matches_paraphrase_by_shared_phrase():
+    """改写过的标题靠 6 字以上的共同片段匹配到原文（"机构上调盈利预测" vs 研报原标题）"""
+    events = ne.attach_evidence(
+        [{"title": "机构上调盈利预测", "source": "report", "sentiment": "positive",
+          "impact": "low", "duration": "long"}],
+        ne.collect_evidence(MULTI_FULL),
+    )
+    assert events[0]["grounded"] is True
+    assert events[0]["title"] == "800G需求超预期，上调盈利预测"
+    assert events[0]["date"] == "2026-10-28" and events[0]["source"] == "研报·中信证券"
+
+
 def test_attach_evidence_tolerates_malformed_model_output():
     assert ne.attach_evidence(None, []) == []
     assert ne.attach_evidence("不是列表", ne.collect_evidence(MULTI_FULL)) == []

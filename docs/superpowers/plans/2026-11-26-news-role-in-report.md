@@ -188,7 +188,11 @@ git commit -m "feat: 新闻面确定性数值进入 facts（条数/日期区间/
   - `attach_evidence(key_events: Any, evidence: List[Dict[str, Any]]) -> List[Dict[str, Any]]`：返回 `{"title", "date", "source", "sentiment", "impact", "duration", "grounded"}`，最多 5 条，保持模型给出的顺序。
   - `render_events(events: List[Dict[str, Any]], risk_factors: List[str], catalysts: List[str]) -> str`：三者皆空时返回 `""`。
 
-`attach_evidence` 的匹配规则：标题归一化 = 去掉所有非汉字、非字母数字的字符并转小写（与 `news_sources._normalize_title` 同一个正则的思路）。模型事件标题与证据标题归一化后**双方长度都不小于 6**，且一方是另一方的前缀或子串 → 视为命中，取顺序最靠前的证据。命中：`title`/`date`/`source` 用**证据的**值，`grounded=True`；未命中：`title` 用模型的标题（空则写 `未命名事件`），`date=None`，`source=SOURCE_LABELS.get(模型给的 source, "未注明来源")`，`grounded=False`。`key_events` 不是列表 → `[]`；元素不是字典 → 跳过。枚举缺省值沿用现有渲染：方向 `中性`、影响 `中`、周期 `短期`。
+`attach_evidence` 的匹配规则：标题归一化 = 去掉所有非汉字、非字母数字的字符并转小写（与 `news_sources._normalize_title` 同一个正则的思路）。模型事件标题归一化后长度不小于 6，且与某条证据标题的**最长公共片段不小于 6 字** → 视为命中，取片段最长的那条（并列时取顺序靠前的）。命中：`title`/`date`/`source` 用**证据的**值，`grounded=True`；未命中：`title` 用模型的标题（空则写 `未命名事件`），`date=None`，`source=SOURCE_LABELS.get(模型给的 source, "未注明来源")`，`grounded=False`。`key_events` 不是列表 → `[]`；元素不是字典 → 跳过。枚举缺省值沿用现有渲染：方向 `中性`、影响 `中`、周期 `短期`。
+
+> 执行时的偏差（2026-11-26）：本计划原写"一方是另一方的前缀或子串"，端到端渲染发现它把改写过的标题
+> （`机构上调盈利预测` vs 原文 `800G需求超预期，上调盈利预测`，共享 6 字）误判成未匹配。已改为
+> **最长公共片段 ≥ 6 字**，并补了 `test_attach_evidence_matches_paraphrase_by_shared_phrase`。
 
 `render_events` 的输出（有事件时）：
 
@@ -619,3 +623,24 @@ git commit -m "docs: 新闻获取改造计划标注 facts 化与事件区块已�
 - **事件与价格对照**：事件日期之后 1 日、3 日涨跌幅，标注"已兑现 / 未反应 / 反向"。
 - **新闻权重**：`AnalystTeam.get_consensus_score` 给新闻 0.15，但深度分析路径没有调用它。
 - **解析失败时的兜底文案**：`render_news_report` 在 `structured` 为空时写"数据完整度较低（3/3）"，完整度满分时这句话自相矛盾。
+
+---
+
+## 执行记录（2026-11-26，Native 方式）
+
+Task 1–4 已实现并提交，Task 5 的文档收尾已完成、真实数据验收待定。
+
+| 提交 | 内容 |
+|---|---|
+| `5bfb6d5` | Task 1 新闻 facts + 本计划文档 |
+| `202ef10` | Task 2 事件证据回填与渲染 |
+| `1121ac5` | Task 3 新闻分析师接入 |
+| `b4e7445` | Task 4 编排层透传、下游注入、最终报告区块、分歧警告 |
+| 见下一条 | 匹配规则改为最长公共片段（Task 2 偏差修正） |
+
+- 测试：`tests/test_news_report.py` 18 个（计划 17 个 + 1 个偏差修正的用例）；三个相关文件合计 74 passed。
+- 全量回归：pytest `14 failed / 163 passed / 12 errors`（基线 146 passed，失败与错误数不变）；
+  verify_units 14/0、data 8/0、trend 7/0、offline 14/0、review_fixes 7/1（既有）、contracts 8/0
+  （开工时因东方财富网络不通为 2/3，收尾时网络恢复）。
+- 端到端渲染检查（无付费调用）：5 条模型事件里 3 条回填到原文标题/日期/来源，2 条标"未匹配到原文"
+  （一条是真改写、一条像模型自行归纳），符合"让读者能判断哪些是材料里真有的"的设计意图。

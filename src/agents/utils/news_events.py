@@ -97,18 +97,47 @@ def _norm_title(text: Any) -> str:
     return _NOISE_CHARS.sub("", str(text or "")).lower()
 
 
+def _longest_common_run(a: str, b: str) -> int:
+    """a、b 的最长公共子串长度（标题都很短，O(n*m) 足够）"""
+    if not a or not b:
+        return 0
+    best = 0
+    previous = [0] * (len(b) + 1)
+    for char in a:
+        current = [0] * (len(b) + 1)
+        for index, other in enumerate(b, start=1):
+            if char == other:
+                run = previous[index - 1] + 1
+                current[index] = run
+                if run > best:
+                    best = run
+            # 不相等时 current[index] 保持 0
+        previous = current
+    return best
+
+
 def _find_evidence(title: Any, evidence: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-    """标题归一化后互为子串即视为命中；两边都要够长，避免短标题命中一切"""
+    """找出与模型标题共享最长片段（≥ 6 字）的证据，取片段最长的那条
+
+    只要求"整串是子串"会把改写过的标题（"机构上调盈利预测" vs
+    "800G需求超预期，上调盈利预测"）判成未匹配；共享 6 字以上才算命中，
+    既能容纳改写，又不会让"回购""公告"这类短词命中一切。
+    """
     needle = _norm_title(title)
     if len(needle) < _MIN_MATCH_CHARS:
         return None
+
+    best: Optional[Dict[str, Any]] = None
+    best_run = 0
     for candidate in evidence:
         haystack = _norm_title(candidate.get("title"))
         if len(haystack) < _MIN_MATCH_CHARS:
             continue
-        if needle in haystack or haystack in needle:
-            return candidate
-    return None
+        run = _longest_common_run(needle, haystack)
+        if run > best_run:
+            best, best_run = candidate, run
+
+    return best if best_run >= _MIN_MATCH_CHARS else None
 
 
 def attach_evidence(key_events: Any, evidence: List[Dict[str, Any]]) -> List[Dict[str, Any]]:

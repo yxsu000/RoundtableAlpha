@@ -54,3 +54,74 @@ def test_news_facts_zero_is_zero_and_failed_source_is_na():
     text = facts.render_facts(f)
     assert "| 近30天公告数 | 0 |" in text and "| 近90天研报篇数 | 数据不足 |" in text
     assert "None" not in text and "nan" not in text.lower()
+
+
+# ==================== Task 2: 事件回填与渲染 ====================
+
+from src.agents.utils import news_events as ne
+
+KEY_EVENTS = [
+    {"title": "拟20亿元至40亿元回购A股股份", "source": "news", "sentiment": "positive",
+     "impact": "high", "duration": "short"},      # 是原标题的子串 → 命中
+    {"title": "股东拟减持不超过2%股份", "source": "announcement", "sentiment": "negative",
+     "impact": "medium", "duration": "short"},    # 命中新闻条目
+    {"title": "推出大额回购计划", "source": "news", "sentiment": "positive",
+     "impact": "high", "duration": "short"},      # 模型改写 → 未匹配
+]
+
+
+def test_collect_evidence_labels_and_dates():
+    pairs = [(e["date"], e["source"]) for e in ne.collect_evidence(MULTI_FULL)]
+    assert pairs[:3] == [("2026-11-24", "新闻·证券时报"), ("2026-11-18", "新闻·中国证券报"),
+                         (None, "新闻·财联社")]
+    assert ("2026-11-23", "行业·上海证券报") in pairs
+    assert ("2026-11-22", "公告") in pairs and ("2026-10-28", "公告") in pairs
+    assert ("2026-10-28", "研报·中信证券") in pairs
+
+
+def test_collect_evidence_skips_failed_sources():
+    data = {"news": {"success": False, "news": [{"title": "x"}]},
+            "notices": {"success": True, "total": 1, "high_priority": [{"title": "公告甲", "date": "2026-11-20"}],
+                        "medium_priority": []}}
+    assert [(e["title"], e["date"], e["source"]) for e in ne.collect_evidence(data)] == \
+        [("公告甲", "2026-11-20", "公告")]
+
+
+def test_attach_evidence_grounds_fills_and_flags():
+    events = ne.attach_evidence(KEY_EVENTS, ne.collect_evidence(MULTI_FULL))
+    assert [e["grounded"] for e in events] == [True, True, False]
+    assert events[0]["title"] == "中际旭创拟20亿元至40亿元回购A股股份"
+    assert (events[0]["date"], events[0]["source"], events[0]["sentiment"], events[0]["impact"]) == \
+        ("2026-11-24", "新闻·证券时报", "利好", "高")
+    assert (events[2]["title"], events[2]["date"], events[2]["source"]) == ("推出大额回购计划", None, "新闻")
+
+
+def test_attach_evidence_tolerates_malformed_model_output():
+    assert ne.attach_evidence(None, []) == []
+    assert ne.attach_evidence("不是列表", ne.collect_evidence(MULTI_FULL)) == []
+    assert ne.attach_evidence([{"title": "甲"}, "garbage", 42], []) == [
+        {"title": "甲", "date": None, "source": "未注明来源",
+         "sentiment": "中性", "impact": "中", "duration": "短期", "grounded": False}]
+    many = [{"title": f"事件标题编号{i}号"} for i in range(8)]
+    assert len(ne.attach_evidence(many, [])) == 5
+
+
+def test_render_events_sorts_escapes_and_marks_ungrounded():
+    events = ne.attach_evidence(KEY_EVENTS, ne.collect_evidence(MULTI_FULL))
+    text = ne.render_events(events, ["订单波动", "汇率"], ["下月财报"])
+    lines = text.splitlines()
+    table = lines[:lines.index("")]          # 表格在最前，到第一个空行为止
+    assert table[0] == "| 日期 | 事件 | 来源 | 方向 | 影响 | 周期 |"
+    assert table[2] == "| 2026-11-24 | 中际旭创拟20亿元至40亿元回购A股股份 | 新闻·证券时报 | 利好 | 高 | 短期 |"
+    assert table[-1].startswith("| 未匹配到原文 | 推出大额回购计划 | 新闻 |")
+    assert "**风险点**: 订单波动；汇率" in text and "**催化剂**: 下月财报" in text
+    assert text.endswith("引用前请核对。")
+    undated = [{"title": "易中天集体发声", "date": None, "source": "新闻·财联社", "sentiment": "中性",
+                "impact": "中", "duration": "短期", "grounded": True}]
+    assert ne.render_events(undated, [], []).splitlines()[2].startswith("| 日期未知 | 易中天集体发声 |")
+    pipe = dict(undated[0], title="A|B\nC", grounded=False)
+    assert ne.render_events([pipe], [], []).splitlines()[2] == \
+        "| 未匹配到原文 | A\\|B C | 新闻·财联社 | 中性 | 中 | 短期 |"
+    only_lists = ne.render_events([], ["订单波动"], [])
+    assert "| 日期 |" not in only_lists and "**风险点**: 订单波动" in only_lists
+    assert ne.render_events([], [], []) == ""

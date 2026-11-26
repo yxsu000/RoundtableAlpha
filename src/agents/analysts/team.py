@@ -203,9 +203,10 @@ class AnalystTeam:
             else:
                 note = f"资金面偏多({sentiment_score:.0f}分)但新闻面偏空({news_score:.0f}分)，可能存在信息差"
 
-            warning = {"divergence": divergence, "note": note}
-            news_result.metadata["cross_validation"] = warning
-            sentiment_result.metadata["cross_validation"] = warning
+            # 落到 warnings：编排层会把它带进 state 并显示在最终报告里
+            # （旧的 cross_validation 键没有任何下游读取，等于写进黑洞）
+            news_result.metadata["warnings"] = [note]
+            sentiment_result.metadata["warnings"] = [note]
             logger.info(f"交叉验证: 新闻面与资金面分歧 {divergence:.0f}分 - {note}")
 
     def consolidate(self, results: Dict[str, AgentResult]) -> str:

@@ -184,3 +184,102 @@ def test_news_analyst_failed_parse_has_facts_but_no_events(monkeypatch):
     assert result.metadata["facts"]["notice_total"] == 7
     assert result.metadata["events"] == [] and result.metadata["risk_factors"] == []
     assert "未能形成可靠的结构化新闻判断" in result.content
+
+
+# ==================== Task 4: 编排层透传与最终报告 ====================
+
+from unittest.mock import patch
+
+from src.agents.base import AgentResult
+from src.agents.analysts.team import AnalystTeam
+from src.agents.utils.reports import events_block, format_analyst_reports
+from src.agents.researchers import BullResearcher, BearResearcher, ResearchManager
+from src.agents.trader.trader import Trader
+from src.agents.portfolio.portfolio_manager import PortfolioManager
+from src.agents.risk import AggressiveAnalyst, ConservativeAnalyst, NeutralAnalyst, RiskManager
+from src.conversation.tools.multi_agent_analyze_tool import MultiAgentAnalyzeTool
+from src.orchestrator.states import WorkflowConfig
+from src.orchestrator.workflow import AnalysisWorkflow
+
+DOWNSTREAM = [BullResearcher, BearResearcher, ResearchManager, Trader, PortfolioManager,
+              AggressiveAnalyst, ConservativeAnalyst, NeutralAnalyst, RiskManager]
+EVENTS = [{"title": "回购", "date": "2026-11-24", "source": "新闻·证券时报",
+           "sentiment": "利好", "impact": "高", "duration": "短期", "grounded": True}]
+ROW = "| 2026-11-24 | 回购 | 新闻·证券时报 | 利好 | 高 | 短期 |"
+
+
+def _agent_result(content="正文", **metadata):
+    return AgentResult(agent_name="x", content=content, confidence=0.6, metadata=metadata)
+
+
+def _workflow():
+    cfg = WorkflowConfig(enable_memory=False, enable_reflection=False)
+    return AnalysisWorkflow(llm_client=CapturingLLM(), config=cfg, adapter=FakeAdapter())
+
+
+def test_run_analysts_carries_events_lists_and_warnings():
+    wf = _workflow()
+    results = {
+        "news": _agent_result(facts={"news_count": 3}, events=EVENTS, risk_factors=["订单波动"],
+                              catalysts=["下月财报"],
+                              warnings=["新闻面偏多(65分)但资金面偏空(30分)"]),
+        "technical": _agent_result(facts={"close": 417.0}),
+    }
+    with patch.object(wf.analyst_team, "analyze", return_value=results):
+        out = wf._run_analysts({"stock_code": "300308", "stock_name": "中际旭创", "analysis_date": None})
+    assert set(out["news_report"]) == {"content", "facts", "events", "risk_factors", "catalysts", "warnings"}
+    assert out["news_report"]["events"] == EVENTS
+    assert set(out["technical_report"]) == {"content", "facts"}      # 没有这些键的分析师不多出空键
+
+
+def test_news_facts_enter_shared_snapshot():
+    state = {"news_report": {"content": "正文", "facts": facts.extract_news_facts(MULTI_FULL)}}
+    text = format_analyst_reports(state)
+    assert "| 近期新闻条数 | 3 |" in text and "| 研报评级分布 | 买入5、增持1 |" in text
+    assert "唯一真相源" in text and "近期关键事件" not in text      # 只有 facts、没有事件时不出事件区块
+
+
+def test_events_block_empty_without_news_data():
+    assert events_block({}) == ""
+    assert events_block({"news_report": {"content": "正文"}}) == ""
+    assert events_block({"news_report": "一段字符串"}) == ""
+
+
+def test_every_downstream_agent_sees_events_untruncated():
+    state = {"news_report": {"content": "甲" * 800, "events": EVENTS, "risk_factors": ["订单波动"],
+                             "catalysts": []}}
+    for cls in DOWNSTREAM:
+        text = cls(CapturingLLM())._get_analyst_reports(state)
+        assert ROW in text and "**风险点**: 订单波动" in text, cls.__name__
+    pm_text = PortfolioManager(CapturingLLM())._get_analyst_reports(state)
+    assert pm_text.startswith("### 新闻分析\n" + "甲" * 500 + "...")   # 正文确实被截断，事件仍在
+
+
+def test_final_report_shows_events_and_divergence_note():
+    tool = MultiAgentAnalyzeTool(CapturingLLM(), FakeAdapter())
+    result = {"stock_code": "300308",
+              "news_report": {"content": "新闻正文", "facts": {"news_count": 3}, "events": EVENTS,
+                              "risk_factors": ["订单波动"], "catalysts": ["下月财报"],
+                              "warnings": ["新闻面偏多(65分)但资金面偏空(30分)"]}}
+    text = tool._format_result(result, 1.0)
+    assert "## 近期关键事件与催化剂（新闻分析师提取）" in text and ROW in text
+    assert "[!] 新闻面偏多(65分)但资金面偏空(30分)" in text
+    assert "引用前请核对" in text and "| 近期新闻条数 | 3 |" in text
+
+
+def test_final_report_without_news_events_has_no_empty_section():
+    tool = MultiAgentAnalyzeTool(CapturingLLM(), FakeAdapter())
+    text = tool._format_result(
+        {"stock_code": "300308", "news_report": {"content": "新闻正文", "events": [], "risk_factors": []}}, 1.0)
+    assert "近期关键事件" not in text and "[!]" not in text
+
+
+def test_cross_validate_writes_warnings():
+    team = AnalystTeam(CapturingLLM(), FakeAdapter())
+    results = {"news": _agent_result(score=70), "sentiment": _agent_result(score=30)}
+    team._cross_validate(results)
+    assert results["news"].metadata["warnings"] == ["新闻面偏多(70分)但资金面偏空(30分)，需警惕利好出尽"]
+    assert "cross_validation" not in results["news"].metadata
+    small = {"news": _agent_result(score=55), "sentiment": _agent_result(score=40)}
+    team._cross_validate(small)
+    assert "warnings" not in small["news"].metadata

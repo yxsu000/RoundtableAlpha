@@ -39,6 +39,10 @@ from src.utils.logger import get_logger
 
 logger = get_logger(__name__)
 
+# 分析师 metadata 里需要原样带到 state 的列表型字段（新闻分析师的事件/风险/催化剂、
+# 交叉验证提示）；报告正文与 facts 之外的键一律不带，避免 state 膨胀
+_CARRIED_REPORT_KEYS = ("events", "risk_factors", "catalysts", "warnings")
+
 
 class AnalysisWorkflow:
     """
@@ -292,10 +296,14 @@ class AnalysisWorkflow:
             state_key = mapping.get(key, key)
             if isinstance(result, AgentResult):
                 # facts 必须带下去：下游 9 个 agent 的 prompt 都靠它拿到确定性数值
-                output[state_key] = {
+                report = {
                     "content": result.content,
                     "facts": dict(result.metadata.get("facts") or {}),
                 }
+                for carried in _CARRIED_REPORT_KEYS:
+                    if result.metadata.get(carried):
+                        report[carried] = result.metadata[carried]
+                output[state_key] = report
             else:
                 output[state_key] = {"content": str(result)}
 

@@ -9,7 +9,7 @@ from typing import Dict, Any, Optional, List
 from datetime import datetime
 
 from src.conversation.tools.base import BaseTool, ToolResult
-from src.agents.utils.reports import facts_block
+from src.agents.utils.reports import events_block, facts_block
 from src.orchestrator.workflow import AnalysisWorkflow, WorkflowConfig
 from src.orchestrator.streaming import StreamingWorkflow, StreamEvent, StageStatus
 from src.orchestrator.progress_display import RichProgressDisplay, SimpleProgressDisplay
@@ -553,9 +553,17 @@ class MultiAgentAnalyzeTool(BaseTool):
                 if len(content) > 150:
                     content = content[:150] + "..."
                 lines.append(content)
+                if isinstance(report, dict):
+                    for note in report.get("warnings") or []:
+                        lines.append(f"[!] {note}")
 
         if not has_report:
             lines.append("\n暂无分析师报告")
+
+        # 关键事件与催化剂（新闻分析师提取）：放在正文之外，不受 150 字截断影响
+        block = events_block(result)
+        if block:
+            lines.append("\n" + block)
 
         # 确定性指标快照（程序计算）：报告里的数字应能在这里核对
         block = facts_block(result)

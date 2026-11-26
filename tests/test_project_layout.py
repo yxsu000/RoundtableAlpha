@@ -7,7 +7,10 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 
 # 每个删除任务把自己的路径追加到这里
-DELETED_PATHS: list[str] = []
+DELETED_PATHS: list[str] = [
+    "src/agent",
+    "src/analysis/llm",
+]
 
 
 def test_package_imports():
@@ -18,3 +21,8 @@ def test_package_imports():
 @pytest.mark.parametrize("rel", DELETED_PATHS)
 def test_dead_paths_absent(rel):
     assert not (ROOT / rel).exists(), f"{rel} 应已删除，但文件仍在"
+
+
+def test_no_stale_pyc_in_legacy_dirs():
+    assert list(ROOT.glob("src/agent/**/*.pyc")) == []
+    assert list(ROOT.glob("src/analysis/llm/**/*.pyc")) == []

@@ -19,6 +19,22 @@ DELETED_PATHS: list[str] = [
     "src/llm/claude_client.py",
     "src/llm/qwen_client.py",
     "src/application/chat_engine.py",
+    # 2026-07-29 的一次性脚本（同职责已由 tests/ 与 verify_*.py 覆盖）
+    "scripts/demo_analysis_depth.py",
+    "scripts/test_akshare_data.py",
+    "scripts/test_akshare_stability.py",
+    "scripts/test_analysis_modules.py",
+    "scripts/test_analyst_team.py",
+    "scripts/test_analyst_team_v2.py",
+    "scripts/test_baostock_conn.py",
+    "scripts/test_enhanced_akshare.py",
+    "scripts/test_indicator_apis.py",
+    "scripts/test_llm_connection.py",
+    "scripts/test_multi_agent_llm.py",
+    "scripts/test_unified_data_source.py",
+    "scripts/integrate_csmar_data.py",
+    "scripts/process_data.py",
+    "akshare_stability_report.json",
 ]
 
 

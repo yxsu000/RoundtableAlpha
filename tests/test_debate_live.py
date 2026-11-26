@@ -9,6 +9,8 @@ import sys
 import os
 from pathlib import Path
 
+import pytest
+
 # 设置控制台编码
 if sys.platform == 'win32':
     os.system('chcp 65001 > nul')
@@ -22,6 +24,8 @@ from src.agents.researchers import BullResearcher, BearResearcher, ResearchManag
 from src.llm import create_llm_client
 from src.memory import ExperienceMemory
 from src.utils.logger import get_logger
+
+pytestmark = pytest.mark.live  # 需要真实 LLM/网络，默认不跑
 
 logger = get_logger(__name__)
 

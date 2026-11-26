@@ -8,16 +8,21 @@
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from dotenv import load_dotenv
 load_dotenv()
 
-from src.orchestrator import AnalysisWorkflow, WorkflowConfig, create_workflow
+from src.orchestrator import WorkflowConfig, create_workflow
+from src.orchestrator.workflow import AnalysisWorkflow
 from src.llm import create_llm_client
 from src.utils.logger import get_logger
 
 logger = get_logger(__name__)
+
+pytestmark = pytest.mark.live  # 需要真实 LLM/网络，默认不跑
 
 
 def safe_print(text):

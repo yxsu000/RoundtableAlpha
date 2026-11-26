@@ -8,7 +8,6 @@
 """
 
 from src.data.collectors.akshare import AkShareCollector
-from src.data.storage.akshare_storage import AkShareStorage
 from src.data.unified_data_source import UnifiedDataSource
 
 # 单例
@@ -31,5 +30,4 @@ __all__ = [
     "get_data_source",
     "UnifiedDataSource",
     "AkShareCollector",
-    "AkShareStorage",
 ]

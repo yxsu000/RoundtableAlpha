@@ -19,7 +19,7 @@ __version__ = "2.3.0"
 __author__ = "Stock Analysis Team"
 
 # 数据层
-from src.data import AkShareCollector, AkShareStorage
+from src.data import AkShareCollector
 
 # 核心分析层
 from src.analysis import (
@@ -45,7 +45,6 @@ from src.llm import OpenAIClient, ClaudeClient, QwenClient, PromptManager
 __all__ = [
     # 数据
     "AkShareCollector",
-    "AkShareStorage",
     # 核心分析
     "PositionAnalyzer",
     "StockAnalyzer",

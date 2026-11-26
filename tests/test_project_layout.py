@@ -12,6 +12,10 @@ DELETED_PATHS: list[str] = [
     "src/analysis/llm",
     "src/report",
     "src/analysis/market.py",
+    "src/agents/types.py",
+    "src/utils/helpers.py",
+    "src/data/storage",
+    "src/conversation/utils/formatter.py",
 ]
 
 

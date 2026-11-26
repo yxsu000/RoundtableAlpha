@@ -4,6 +4,5 @@
 """
 
 from src.conversation.utils.stock_resolver import StockResolver
-from src.conversation.utils.formatter import ResultFormatter
 
-__all__ = ["StockResolver", "ResultFormatter"]
+__all__ = ["StockResolver"]

@@ -314,12 +314,9 @@ class NewsAnalyst(BaseAgent):
         news_data = multi_data.get("news", {})
         if news_data.get("success") and news_data.get("news"):
             news_list = news_data["news"]
-            prompt += f"## 📰 近期新闻（{len(news_list)}条，已按相关性排序）\n\n"
+            prompt += f"## 📰 近期新闻（{len(news_list)}条，已按时间排序）\n\n"
             for n in news_list:
-                relevance_tag = {"strong": "强相关", "medium": "中相关", "weak": "弱相关"}.get(
-                    n.get("relevance", ""), ""
-                )
-                prompt += f"[{relevance_tag}] {n.get('publish_time', '')} | {n.get('source', '')}\n"
+                prompt += f"{n.get('publish_time', '')} | {n.get('source', '')}\n"
                 prompt += f"  标题：{n.get('title', '')}\n"
                 if n.get("content"):
                     prompt += f"  摘要：{n['content'][:200]}\n"

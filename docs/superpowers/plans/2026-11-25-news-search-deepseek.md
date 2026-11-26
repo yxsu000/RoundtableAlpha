@@ -610,3 +610,12 @@ Commit: `git add src/agents/analysts/news_analyst.py docs/deep_analysis_issues_2
 - 新闻分析师的确定性数字（新闻条数、研报评级分布、公告数量）进入 `facts` 快照；结构化输出改走 `chat_with_system_structured` + Pydantic。属于「新闻对报告的作用」的讨论。
 - 用 DeepSeek Fetch API 抓取重点新闻正文（目前只用 600~800 字的 `summary`）。
 - 冷启动时的行业名依赖 `get_stock_info.industry`；该字段缺失的股票不会有行业段。
+
+## 后续调整（2026-11-26）：删除 relevance 分级
+
+`relevance`（strong/medium/weak）是 AKShare 时代"从几十条里粗筛 7 条"的产物。
+换成 Search API 后，筛选由查询意图、`is_noise`、`dedup`、`rerank_score` 接管，
+它退化成恒定标签（实测过滤后 8 strong + 1 medium，且那条 medium 日期最旧），
+行业查询更必然全 weak。排序改为「日期倒序 → 同日按 rerank_score」。
+**不要把它加回来**：若需要区分"标题点名公司 vs 只是沾边"，用 rerank_score
+或让 prompt 直接读标题。

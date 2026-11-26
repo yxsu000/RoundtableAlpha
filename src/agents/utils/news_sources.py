@@ -33,9 +33,6 @@ _RETRYABLE_STATUS = {408, 429, 500, 502, 503, 504}
 _CN_TZ = ZoneInfo("Asia/Shanghai")
 _DATE_UNKNOWN = "日期未知"
 
-# 相关性排序：强相关在前
-_RELEVANCE_ORDER = {"strong": 0, "medium": 1, "weak": 2}
-
 # 行情页/门户页：相关性分（rerank_score）与真新闻无差别（实测 2.39 vs 2.42），只能按 URL 与标题排除
 _NOISE_URL_PARTS = (
     "investing.com/equities/",
@@ -242,14 +239,6 @@ def _publish_time(raw: Optional[str]) -> str:
     return moment.astimezone(_CN_TZ).strftime("%Y-%m-%d %H:%M")
 
 
-def _relevance(title: str, content: str, stock_name: str, code: str) -> str:
-    if stock_name and stock_name in title:
-        return "strong"
-    if (stock_name and stock_name in content) or (code and code in title) or (code and code in content):
-        return "medium"
-    return "weak"
-
-
 def to_news_item(hit: Dict[str, Any], stock_name: str, code: str) -> Dict[str, Any]:
     """把搜索结果转成与现有 AKShare 新闻同形状的条目"""
     title = str(hit.get("title") or "").strip()
@@ -260,7 +249,6 @@ def to_news_item(hit: Dict[str, Any], stock_name: str, code: str) -> Dict[str, A
         "source": str(hit.get("site_name") or "未知来源"),
         "publish_time": _publish_time(hit.get("date")),
         "url": str(hit.get("url") or ""),
-        "relevance": _relevance(title, content, stock_name, code),
         "date": hit.get("date"),
         "authority": hit.get("authority"),
         "rerank_score": hit.get("rerank_score"),
@@ -289,16 +277,16 @@ def dedup(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 
 
 def _sort_key(item: Dict[str, Any]):
-    """强相关优先；同级内有日期的按时间倒序，日期未知垫底"""
-    relevance = _RELEVANCE_ORDER.get(item.get("relevance"), 3)
+    """日期倒序优先；同日按 API 的 rerank_score 倒序；无日期/日期非法垫底"""
+    score = -(item.get("rerank_score") or 0)
     raw = item.get("date")
     if not raw:
-        return (relevance, 1, 0.0)
+        return (1, 0.0, score)
     try:
         moment = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
     except ValueError:
-        return (relevance, 1, 0.0)
-    return (relevance, 0, -moment.timestamp())
+        return (1, 0.0, score)
+    return (0, -moment.timestamp(), score)
 
 
 # ==================== 缓存 ====================

@@ -134,10 +134,10 @@ def test_noise_detection():
 
 def test_item_shape_and_timezone():
     item = ns.to_news_item(REAL, "中际旭创", "300308")
-    assert set(item) == {"title", "content", "source", "publish_time", "url", "relevance",
+    assert set(item) == {"title", "content", "source", "publish_time", "url",
                          "date", "authority", "rerank_score"}
     assert item["publish_time"] == "2026-11-22 10:10" and item["source"] == "证券时报"
-    assert item["relevance"] == "strong" and item["content"] == "长摘要"
+    assert item["content"] == "长摘要"
     assert ns.to_news_item(UNDATED, "中际旭创", "300308")["publish_time"] == "日期未知"
 
 
@@ -147,7 +147,7 @@ def test_search_stock_news_filters_dedups_and_sorts(monkeypatch):
     out = ns.search_stock_news("300308", "中际旭创", client=_client(s), lookback_days=14)
     assert out["success"] is True and out["news_count"] == 2
     assert [n["url"] for n in out["news"]] == ["https://a.com/1", "https://c.com/3"]
-    assert out["news"][0]["relevance"] == "strong"
+    assert out["news"][0]["publish_time"].startswith("2026-11-22")
     assert "lang:zh after:" in s.calls[0]["json"]["query"] and s.calls[0]["json"]["count"] == 20  # 多取一倍再过滤
 
 
@@ -286,10 +286,10 @@ MULTI = {
     "code": "000001", "name": "测试股份", "data_completeness": 3,
     "news": {"success": True, "news_count": 1,
              "news": [{"title": "测试股份拟回购", "content": "c", "source": "证券时报",
-                       "publish_time": "2026-11-22 10:10", "relevance": "strong"}]},
+                       "publish_time": "2026-11-22 10:10"}]},
     "industry": {"success": True, "industry": "通信", "news_count": 1,
                  "news": [{"title": "通信板块景气度回升", "content": "c", "source": "上海证券报",
-                           "publish_time": "2026-11-23 09:00", "relevance": "weak"}]},
+                           "publish_time": "2026-11-23 09:00"}]},
     "notices": {"success": False}, "reports": {"success": False},
 }
 
@@ -316,6 +316,7 @@ def test_news_analyst_prompt_has_industry_and_no_weibo(monkeypatch):
     assert captured["industry"] == "通信"
     assert "行业动态" in prompt and "通信板块景气度回升" in prompt
     assert "微博" not in prompt and "补充搜索" not in prompt
+    assert "强相关" not in prompt          # 标签随 relevance 一起删除
     assert "数据完整度**: 3/3" in result.content
     assert result.metadata["score"] == 55
 
@@ -347,3 +348,35 @@ def test_site_homepage_is_noise():
     homepage = _hit("e公司，上市公司资讯第一平台。最新、最快、最有价值的上市公司快讯", "https://www.stcn.com/")
     assert ns.is_noise(homepage, "中际旭创", "300308")
     assert not ns.is_noise(REAL, "中际旭创", "300308")   # /a/1.html 是文章页
+
+
+def test_news_item_has_no_relevance_and_sorted_by_date():
+    """relevance 已删除：排序改为日期优先，rerank_score 只在同日做次级排序"""
+    late = _hit("中际旭创披露新订单", "https://a.com/1", date_="2026-11-24T01:00:00+00:00", score=2.0)
+    early = _hit("中际旭创发布回购进展", "https://b.com/2", date_="2026-11-18T01:00:00+00:00", score=2.6)
+    undated = _hit("光模块行业景气度跟踪", "https://c.com/3", date_=None, score=2.9)
+    s = FakeSession(FakeResponse(200, {"results": [early, undated, late]}))
+    items = ns.search_stock_news("300308", "中际旭创", client=_client(s))["news"]
+
+    assert [i["url"] for i in items] == ["https://a.com/1", "https://b.com/2", "https://c.com/3"]
+    assert all("relevance" not in i for i in items)
+
+
+def test_same_day_sorted_by_rerank():
+    same_day = "2026-11-22T02:00:00+00:00"
+    low = _hit("中际旭创获机构调研", "https://a.com/1", date_=same_day, score=2.0)
+    high = _hit("中际旭创再推回购方案", "https://b.com/2", date_=same_day, score=2.8)
+    s = FakeSession(FakeResponse(200, {"results": [low, high]}))
+    items = ns.search_stock_news("300308", "中际旭创", client=_client(s))["news"]
+
+    assert [i["url"] for i in items] == ["https://b.com/2", "https://a.com/1"]
+
+
+def test_sort_handles_missing_score_and_bad_date():
+    """日期非法与 rerank_score 缺失都不能让排序抛 TypeError"""
+    bad_date = _hit("中际旭创订单跟踪", "https://a.com/1", date_="not-a-date", score=2.9)
+    no_score = _hit("中际旭创回购进展", "https://b.com/2", date_="not-a-date", score=None)
+    s = FakeSession(FakeResponse(200, {"results": [no_score, bad_date]}))
+    items = ns.search_stock_news("300308", "中际旭创", client=_client(s))["news"]
+
+    assert [i["url"] for i in items] == ["https://a.com/1", "https://b.com/2"]

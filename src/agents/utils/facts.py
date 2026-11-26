@@ -5,6 +5,7 @@ facts 是"程序算出来的数字"的唯一通道。分析师 prompt、下游 a
 LLM 的自由文本只负责解读，数字不进它的输出契约。
 """
 
+import re
 from typing import Any, Dict, Optional, Tuple
 
 from src.agents.utils.analyst_tools import to_float
@@ -64,6 +65,21 @@ _LABELS: Dict[str, Tuple[str, str]] = {
     "profit_growth": ("利润增速", "pct"),
     "debt_ratio": ("资产负债率", "pct"),
     "report_date": ("财报报告期", "date"),
+    # 新闻面（新闻/行业/公告/研报四源）
+    "news_count": ("近期新闻条数", "int"),
+    "news_earliest": ("最早新闻日期", "date"),
+    "news_latest": ("最新新闻日期", "date"),
+    "news_undated_count": ("日期未知新闻数", "int"),
+    "industry_news_count": ("行业动态条数", "int"),
+    "notice_total": ("近30天公告数", "int"),
+    "notice_high_count": ("重要公告数", "int"),
+    "notice_low_count": ("常规公告数", "int"),
+    "report_count": ("近90天研报篇数", "int"),
+    "report_rating_distribution": ("研报评级分布", "str"),
+    "consensus_eps": ("一致预期EPS(元)", "f2"),
+    "consensus_eps_year": ("EPS预测年份", "str"),
+    "attention_trend": ("机构关注度趋势", "str"),
+    "data_completeness": ("新闻数据完整度(0-3)", "int"),
 }
 
 _TREND_MAP = {"up": "上升", "down": "下降", "sideways": "横盘", "unknown": "未知"}
@@ -95,6 +111,19 @@ def _mapped(value: Any, mapping: Dict[str, str]) -> Optional[str]:
     if text is None:
         return None
     return mapping.get(text, text)
+
+
+_DAY_PREFIX = re.compile(r"^(\d{4}-\d{2}-\d{2})")
+
+
+def to_day(value: Any) -> Optional[str]:
+    """取文本开头的 YYYY-MM-DD；取不到（空、"日期未知"、非法格式）返回 None
+
+    `publish_time` 形如 "2026-11-22 10:10"，`date` 形如 "2026-11-22"，
+    两种都能直接用。
+    """
+    match = _DAY_PREFIX.match(str(value or ""))
+    return match.group(1) if match else None
 
 
 def extract_technical_facts(tech_data: Dict[str, Any]) -> Dict[str, Any]:
@@ -172,6 +201,61 @@ def extract_fundamental_facts(fund_data: Dict[str, Any]) -> Dict[str, Any]:
         "profit_growth": to_float(financial.get("profit_growth")),
         "debt_ratio": to_float(financial.get("debt_ratio")),
         "report_date": _date(financial.get("report_date")),
+    }
+
+
+def _rating_distribution(distribution: Dict[str, Any]) -> Optional[str]:
+    """评级分布拼成一行（值来自 pandas value_counts，可能是 numpy.int64）
+
+    用「、」分隔：单元格里出现 `|` 会把 Markdown 表格撑开。
+    """
+    if not distribution:
+        return None
+    parts = []
+    for label, count in distribution.items():
+        number = _int(count)
+        if number is not None:
+            parts.append(f"{label}{number}")
+    return "、".join(parts) or None
+
+
+def extract_news_facts(multi_data: Dict[str, Any]) -> Dict[str, Any]:
+    """从 get_multi_source_news_data 的返回值提取新闻面 facts
+
+    源失败时该源全部键为 None（渲染成「数据不足」）；源成功而数量为 0 时保留 0。
+    """
+    data = multi_data or {}
+    news = data.get("news") or {}
+    industry = data.get("industry") or {}
+    notices = data.get("notices") or {}
+    reports = data.get("reports") or {}
+
+    news_ok = bool(news.get("success"))
+    items = news.get("news") or []
+    days = [day for day in (to_day(item.get("publish_time")) for item in items if isinstance(item, dict)) if day]
+    news_count = _int(news.get("news_count"))
+    if news_count is None:
+        news_count = len(items)
+
+    industry_ok = bool(industry.get("success"))
+    notices_ok = bool(notices.get("success"))
+    reports_ok = bool(reports.get("success"))
+
+    return {
+        "news_count": news_count if news_ok else None,
+        "news_earliest": min(days) if news_ok and days else None,
+        "news_latest": max(days) if news_ok and days else None,
+        "news_undated_count": (news_count - len(days)) if news_ok else None,
+        "industry_news_count": _int(industry.get("news_count")) if industry_ok else None,
+        "notice_total": _int(notices.get("total")) if notices_ok else None,
+        "notice_high_count": len(notices.get("high_priority") or []) if notices_ok else None,
+        "notice_low_count": _int(notices.get("low_count")) if notices_ok else None,
+        "report_count": _int(reports.get("count")) if reports_ok else None,
+        "report_rating_distribution": _rating_distribution(reports.get("rating_distribution") or {}) if reports_ok else None,
+        "consensus_eps": to_float(reports.get("consensus_eps")) if reports_ok else None,
+        "consensus_eps_year": _str(reports.get("consensus_eps_year")) if reports_ok else None,
+        "attention_trend": _str(reports.get("attention_trend")) if reports_ok else None,
+        "data_completeness": _int(data.get("data_completeness")),
     }
 
 

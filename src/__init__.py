@@ -24,7 +24,6 @@ from src.data import AkShareCollector, AkShareStorage
 # 核心分析层
 from src.analysis import (
     PositionAnalyzer,
-    MarketAnalyzer,
     StockAnalyzer,
     TechnicalIndicators,
     PatternRecognizer,
@@ -43,16 +42,12 @@ from src.application import (
 # LLM层
 from src.llm import OpenAIClient, ClaudeClient, QwenClient, PromptManager
 
-# 报告层
-from src.report import ReportGenerator
-
 __all__ = [
     # 数据
     "AkShareCollector",
     "AkShareStorage",
     # 核心分析
     "PositionAnalyzer",
-    "MarketAnalyzer",
     "StockAnalyzer",
     "TechnicalIndicators",
     "PatternRecognizer",
@@ -68,6 +63,4 @@ __all__ = [
     "ClaudeClient",
     "QwenClient",
     "PromptManager",
-    # 报告
-    "ReportGenerator",
 ]

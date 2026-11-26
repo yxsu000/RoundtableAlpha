@@ -6,7 +6,6 @@
 """
 
 from src.analysis.position import PositionAnalyzer
-from src.analysis.market import MarketAnalyzer
 from src.analysis.stock import StockAnalyzer
 from src.analysis.indicators import TechnicalIndicators
 from src.analysis.patterns import PatternRecognizer
@@ -25,7 +24,6 @@ from src.analysis.strategies import (
 __all__ = [
     # 分析器
     "PositionAnalyzer",
-    "MarketAnalyzer",
     "StockAnalyzer",
     # 技术指标
     "TechnicalIndicators",

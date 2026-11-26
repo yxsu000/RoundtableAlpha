@@ -10,6 +10,8 @@ ROOT = Path(__file__).resolve().parents[1]
 DELETED_PATHS: list[str] = [
     "src/agent",
     "src/analysis/llm",
+    "src/report",
+    "src/analysis/market.py",
 ]
 
 

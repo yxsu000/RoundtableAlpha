@@ -3,6 +3,11 @@
 """
 
 from datetime import date
+import sys
+from pathlib import Path
+
+# 直接执行本文件时也能导入 src 包
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 # 示例1：基本使用
 def basic_usage():
@@ -41,7 +46,6 @@ def basic_usage():
 def position_review():
     """持仓复盘示例"""
     from src.analysis.position import PositionAnalyzer
-    from src.report import ReportGenerator
 
     # 定义持仓
     positions = [
@@ -91,43 +95,12 @@ def position_review():
         period=(date(2024, 1, 1), date(2024, 3, 31))
     )
 
-    # 生成报告
-    generator = ReportGenerator()
-    report = generator.generate_position_report(result)
-
-    print(report)
+    # 打印摘要（需要 Markdown 报告请走 interact.py 的深度分析）
+    print(result["summary"])
 
 
-# 示例3：大盘分析
-def market_analysis():
-    """大盘分析示例"""
-    from src.data.collectors.akshare import AkShareCollector
-    from src.analysis.market import MarketAnalyzer
-
-    collector = AkShareCollector()
-    analyzer = MarketAnalyzer()
-
-    # 获取主要指数数据
-    index_data = {}
-    for index in ["000001", "399001", "399006"]:
-        df = collector.get_index_daily(
-            code=index,
-            start_date=date(2024, 1, 1)
-        )
-        index_data[index] = df
-
-    # 获取北向资金数据
-    north_flow = collector.get_north_flow()
-
-    # 执行分析
-    result = analyzer.analyze(
-        index_data=index_data,
-        north_flow=north_flow
-    )
-
-    print(f"分析日期: {result['date']}")
-    for code, data in result['technical'].items():
-        print(f"{code}: 趋势={data['trend']}, 信号={data['signal']}")
+# 示例3：大盘分析已随 src/analysis/market.py 一并移除，
+# 当前大盘概览由 src/conversation/tools/market_tool.py 提供
 
 
 # 示例4：使用LLM进行分析
@@ -182,11 +155,6 @@ if __name__ == "__main__":
     position_review()
 
     print("\n" + "=" * 50)
-    print("示例3：大盘分析")
-    print("=" * 50)
-    # market_analysis()  # 需要网络连接
-
-    print("\n" + "=" * 50)
-    print("示例4：LLM分析")
+    print("示例3：LLM分析")
     print("=" * 50)
     # llm_analysis()  # 需要配置API Key

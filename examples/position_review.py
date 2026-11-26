@@ -3,8 +3,13 @@
 """
 
 from datetime import date
+import sys
+from pathlib import Path
+
+# 直接执行本文件时也能导入 src 包
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
 from src.analysis.position import PositionAnalyzer
-from src.report import ReportGenerator
 
 
 def main():
@@ -112,18 +117,8 @@ def main():
     print(f"卖出金额: {trade['total_sell_amount']:,.0f}元")
     print(f"交易费用: {trade['total_fee']:,.0f}元")
 
-    # 生成报告
-    generator = ReportGenerator()
-    report = generator.generate_position_report(
-        analysis_result=result,
-        output_file="position_review_report.md"
-    )
-
-    print(f"\n报告已保存到: position_review_report.md")
-    print(f"\n{'='*50}")
-    print("完整报告")
-    print(f"{'='*50}")
-    print(report)
+    print("\n提示：需要 Markdown 报告请使用 python interact.py 的深度分析，")
+    print("或直接消费 result 字典（summary / profit_analysis / trade_analysis）。")
 
 
 if __name__ == "__main__":

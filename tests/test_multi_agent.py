@@ -506,7 +506,30 @@ def test_format_result_renders_debate_speeches_and_stock_name():
     assert "看跌理由：估值偏高" in text
 
 
-# ==================== 运行测试 ====================
+def test_format_result_renders_risk_speeches_from_string_history():
+    """风险历史也是字符串（逐轮 +=），“按列表取 [-1]”只会拿到换行。"""
+    from src.conversation.tools.multi_agent_analyze_tool import MultiAgentAnalyzeTool
 
+    tool = MultiAgentAnalyzeTool(None, None)
+    result = {
+        "stock_code": "300308",
+        "stock_name": "中际旭创",
+        "final_decision": "持有",
+        "risk_state": {
+            "aggressive_history": "\n[Round 1]\nAggressive Analyst: 积极建仓\n",
+            "conservative_history": "\n[Round 1]\nConservative Analyst: 谨慎观望\n",
+            "neutral_history": "\n[Round 1]\nNeutral Analyst: 平衡配置\n",
+            "judge_decision": "风险评级：持有",
+        },
+    }
+
+    text = tool._format_result(result, 1.0)
+
+    assert "激进观点" in text and "积极建仓" in text
+    assert "保守观点" in text and "谨慎观望" in text
+    assert "中性观点" in text and "平衡配置" in text
+
+
+# ==================== 运行测试 ====================
 if __name__ == "__main__":
     pytest.main([__file__, "-v", "--tb=short"])

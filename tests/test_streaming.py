@@ -298,6 +298,18 @@ class TestStreamingRunAlignment:
         assert wf.research_manager.llm is deep and wf.portfolio_manager.llm is deep
         assert wf.bull_researcher.llm is quick
 
+    def test_attach_risk_metrics_fills_quantitative_metrics(self):
+        """流式路径也要算量化风险指标（风险辩论要用），与 run() 共用同一实现。"""
+        from tests.fakes import FakeAdapter
+
+        wf = StreamingWorkflow(ScriptedLLM(), config=_state_cfg(), adapter=FakeAdapter())
+        state = {"stock_code": "000001"}
+        wf._attach_risk_metrics(state)
+        metrics = state["quantitative_risk_metrics"]
+        assert metrics["data_days"] > 20
+        assert metrics["volatility"] > 0
+        assert -1 < metrics["max_drawdown"] <= 0
+
     def test_iter_debate_done_payload_equals_run_debate(self):
         from src.orchestrator.workflow import AnalysisWorkflow
         wf = AnalysisWorkflow(llm_client=ScriptedLLM(), config=_state_cfg())

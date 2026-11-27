@@ -522,23 +522,17 @@ class MultiAgentAnalyzeTool(BaseTool):
             lines.append("\n## [RISK] 风险评估摘要")
             lines.append("-" * 40)
 
-            # 风险辩论观点
-            aggressive = risk_state.get("aggressive_history", [])
-            conservative = risk_state.get("conservative_history", [])
-
-            if aggressive:
-                lines.append("\n**激进观点**:")
-                text = aggressive[-1] if aggressive else ""
-                if len(text) > 150:
-                    text = text[:150] + "..."
-                lines.append(text)
-
-            if conservative:
-                lines.append("\n**保守观点**:")
-                text = conservative[-1] if conservative else ""
-                if len(text) > 150:
-                    text = text[:150] + "..."
-                lines.append(text)
+            # 风险辩论观点：协调器写回的是逐轮拼接的字符串，不是列表。
+            # 按列表取 [-1] 只会拿到最后一个换行，摘要就成了空行——与多空观点同一类形状不匹配。
+            for key, title in (
+                ("aggressive_history", "激进观点"),
+                ("conservative_history", "保守观点"),
+                ("neutral_history", "中性观点"),
+            ):
+                speech = _last_speech(risk_state.get(key), 150)
+                if speech:
+                    lines.append(f"\n**{title}**:")
+                    lines.append(speech)
 
             if risk_state.get("judge_decision"):
                 lines.append("\n**风险经理判断**:")

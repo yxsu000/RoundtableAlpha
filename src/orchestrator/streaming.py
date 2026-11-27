@@ -300,13 +300,7 @@ class StreamingWorkflow(AnalysisWorkflow):
 
     def _run_debate_streaming(self, state: Dict) -> Iterator[StreamEvent]:
         """流式执行研究员辩论（消费 DebateCoordinator.iter_debate）"""
-        from src.orchestrator.states import create_initial_debate_state
-
         max_rounds = self.config.max_debate_rounds
-
-        # 初始化辩论状态（必须在研究员调用之前）
-        if not state.get("debate_state"):
-            state["debate_state"] = create_initial_debate_state()
 
         speaker_labels = {
             "bull": ("看涨研究员", "看涨观点完成"),
@@ -343,13 +337,7 @@ class StreamingWorkflow(AnalysisWorkflow):
 
     def _run_risk_streaming(self, state: Dict) -> Iterator[StreamEvent]:
         """流式执行风险辩论（消费 RiskDebateCoordinator.iter_debate）"""
-        from src.orchestrator.states import create_initial_risk_state
-
         max_rounds = self.config.max_risk_rounds
-
-        # 初始化风险辩论状态（必须在风险分析师调用之前）
-        if not state.get("risk_debate_state"):
-            state["risk_debate_state"] = create_initial_risk_state()
 
         speaker_labels = {
             "aggressive": "激进观点",

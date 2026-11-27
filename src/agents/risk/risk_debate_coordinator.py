@@ -9,7 +9,7 @@
 4. 汇总辩论结果
 """
 
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, List, Optional, Iterator, Tuple
 from dataclasses import dataclass, field
 from src.agents.base import AgentResult
 from src.agents.risk.aggressive_analyst import AggressiveAnalyst
@@ -82,6 +82,30 @@ class RiskDebateCoordinator:
         Returns:
             辩论结果
         """
+        payload: Dict[str, Any] = {}
+        for kind, _, data in self.iter_debate(state, max_rounds=max_rounds):
+            if kind == "done":
+                payload = data
+        return payload
+
+    def iter_debate(
+        self,
+        state: Dict[str, Any],
+        max_rounds: Optional[int] = None
+    ) -> Iterator[Tuple[str, str, Any]]:
+        """
+        逐步执行风险辩论流程，供流式输出消费
+
+        产出：
+        - ("speech_started", stance, round_num)：即将发言
+        - ("speech", stance, AgentResult)：发言完成
+        - ("judge", "", None)：风险经理评判前
+        - ("done", "", Dict[str, Any])：与原 run_debate 返回形状一致的结果
+
+        Args:
+            state: 初始状态（包含投资计划等）
+            max_rounds: 最大轮次（覆盖默认值）
+        """
         max_rounds = max_rounds or self.max_rounds
 
         # 初始化辩论状态
@@ -107,6 +131,7 @@ class RiskDebateCoordinator:
             logger.info(f"{'='*50}")
 
             # 激进分析师发言
+            yield ("speech_started", "aggressive", round_num)
             aggressive_result = self.aggressive.execute(state)
             self._update_debate_state(
                 debate_state, aggressive_result, "aggressive"
@@ -115,8 +140,10 @@ class RiskDebateCoordinator:
 
             # 更新state
             self._sync_state(state, debate_state)
+            yield ("speech", "aggressive", aggressive_result)
 
             # 保守分析师发言
+            yield ("speech_started", "conservative", round_num)
             conservative_result = self.conservative.execute(state)
             self._update_debate_state(
                 debate_state, conservative_result, "conservative"
@@ -125,8 +152,10 @@ class RiskDebateCoordinator:
 
             # 更新state
             self._sync_state(state, debate_state)
+            yield ("speech", "conservative", conservative_result)
 
             # 中性分析师发言
+            yield ("speech_started", "neutral", round_num)
             neutral_result = self.neutral.execute(state)
             self._update_debate_state(
                 debate_state, neutral_result, "neutral"
@@ -135,6 +164,7 @@ class RiskDebateCoordinator:
 
             # 更新state
             self._sync_state(state, debate_state)
+            yield ("speech", "neutral", neutral_result)
 
             # 检查是否应该结束辩论
             if self._should_end_debate(debate_state):
@@ -147,11 +177,14 @@ class RiskDebateCoordinator:
         logger.info("="*50)
 
         self._sync_state(state, debate_state)
+
+        yield ("judge", "", None)
+
         manager_result = self.manager.execute(state)
         logger.info(f"[最终决策] {manager_result.content[:300]}...")
 
         # 返回结果
-        return {
+        yield ("done", "", {
             "debate_history": debate_state.history,
             "aggressive_history": debate_state.aggressive_history,
             "conservative_history": debate_state.conservative_history,
@@ -161,7 +194,7 @@ class RiskDebateCoordinator:
             "confidence": manager_result.confidence,
             "rounds": debate_state.count,
             "manager_result": manager_result
-        }
+        })
 
     def _update_debate_state(
         self,

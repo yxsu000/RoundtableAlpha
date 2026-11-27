@@ -168,6 +168,8 @@ class MultiAgentAnalyzeTool(BaseTool):
         if self._streaming_workflow is None:
             self._streaming_workflow = StreamingWorkflow(
                 llm_client=self.llm,
+                quick_llm=self.llm,
+                deep_llm=self.deep_llm,
                 config=self.config,
                 adapter=self.adapter,
                 search_tool=self.search_tool

@@ -25,7 +25,12 @@ from src.orchestrator.streaming import (
     ProgressTracker,
     print_progress
 )
-from src.orchestrator.states import WorkflowConfig
+from src.orchestrator.states import WorkflowConfig, create_initial_state
+from tests.fakes import ScriptedLLM
+
+
+def _state_cfg(rounds=2):
+    return WorkflowConfig(max_debate_rounds=rounds, max_risk_rounds=1, enable_memory=False, enable_reflection=False)
 
 
 @pytest.fixture
@@ -263,6 +268,44 @@ class TestPrintProgress:
         )
 
         print_progress(event)
+
+
+class TestStreamingRunAlignment:
+    """流式路径与 run() 对齐（辩论历史、deep 模型、量化风险指标）"""
+
+    def test_streaming_state_matches_run_state(self):
+        from src.orchestrator.workflow import AnalysisWorkflow
+        llm = ScriptedLLM()
+        expected = AnalysisWorkflow(llm_client=llm, config=_state_cfg()).run("000001", "平安银行")
+        wf = StreamingWorkflow(ScriptedLLM(), config=_state_cfg())
+        list(wf.run_streaming("000001", "平安银行"))
+        for key in ("debate_state", "risk_state", "investment_plan", "trade_decision",
+                    "final_decision", "final_rating", "final_action", "confidence", "stock_name"):
+            assert wf._state[key] == expected[key], key
+        assert wf._state["debate_state"]["bull_history"]            # 流式路径必须留下辩论历史
+
+    def test_streaming_second_round_sees_first_round_history(self):
+        llm = ScriptedLLM()
+        list(StreamingWorkflow(llm, config=_state_cfg(rounds=2)).run_streaming("000001", "平安银行"))
+        bull_prompts = [u for s, u in llm.calls if "[Round 1]" in u or "第 1 轮" in u]
+        assert bull_prompts, "第 2 轮发言的 prompt 里应带上第 1 轮历史"
+
+    def test_deep_llm_reaches_managers_through_tool(self):
+        from src.conversation.tools.multi_agent_analyze_tool import MultiAgentAnalyzeTool
+        quick, deep = ScriptedLLM("quick"), ScriptedLLM("deep")
+        tool = MultiAgentAnalyzeTool(llm_client=quick, adapter=None, deep_llm=deep)
+        wf = tool._get_streaming_workflow()
+        assert wf.research_manager.llm is deep and wf.portfolio_manager.llm is deep
+        assert wf.bull_researcher.llm is quick
+
+    def test_iter_debate_done_payload_equals_run_debate(self):
+        from src.orchestrator.workflow import AnalysisWorkflow
+        wf = AnalysisWorkflow(llm_client=ScriptedLLM(), config=_state_cfg())
+        state = create_initial_state("000001", "平安银行")
+        via_run = wf.debate_coordinator.run_debate(dict(state))
+        via_iter = [p for kind, _, p in wf.debate_coordinator.iter_debate(dict(state)) if kind == "done"][0]
+        assert {k: v for k, v in via_iter.items() if k != "manager_result"} == \
+               {k: v for k, v in via_run.items() if k != "manager_result"}
 
 
 if __name__ == "__main__":

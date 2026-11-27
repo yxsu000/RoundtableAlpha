@@ -152,6 +152,10 @@ class StreamingWorkflow(AnalysisWorkflow):
             analyst_results = {k: v for k, v in analyst_results.items() if v is not None}
             state.update(analyst_results)
 
+            # 与 run() 一致：分析师没带回名称时补查一次基础信息
+            if not state.get("stock_name"):
+                state["stock_name"] = self._resolve_stock_name(stock_code)
+
             # 发送每个分析师的结果
             for analyst_type, report in analyst_results.items():
                 yield self._emit(
@@ -211,6 +215,9 @@ class StreamingWorkflow(AnalysisWorkflow):
                 },
                 message="交易员决策完成"
             )
+
+            # 与 run() 的 Step 3.5 一致：风险辩论前补量化风险指标
+            self._attach_risk_metrics(state)
 
             # ===== Step 4: 风险评估 =====
             yield self._emit(
@@ -292,8 +299,7 @@ class StreamingWorkflow(AnalysisWorkflow):
         return dict(state)
 
     def _run_debate_streaming(self, state: Dict) -> Iterator[StreamEvent]:
-        """流式执行研究员辩论"""
-        from src.agents.researchers.debate_coordinator import DebateCoordinator
+        """流式执行研究员辩论（消费 DebateCoordinator.iter_debate）"""
         from src.orchestrator.states import create_initial_debate_state
 
         max_rounds = self.config.max_debate_rounds
@@ -302,56 +308,41 @@ class StreamingWorkflow(AnalysisWorkflow):
         if not state.get("debate_state"):
             state["debate_state"] = create_initial_debate_state()
 
-        for round_num in range(1, max_rounds + 1):
-            # Bull发言
-            yield self._emit(
-                stage="debate",
-                status=StageStatus.IN_PROGRESS,
-                message=f"第 {round_num} 轮: 看涨研究员发言中..."
-            )
+        speaker_labels = {
+            "bull": ("看涨研究员", "看涨观点完成"),
+            "bear": ("看跌研究员", "看跌观点完成"),
+        }
 
-            bull_result = self.bull_researcher.execute(state)
-            yield self._emit(
-                stage="debate_bull",
-                status=StageStatus.COMPLETED,
-                data={"content": bull_result.content[:300]},
-                message="看涨观点完成"
-            )
-
-            # 更新状态
-            state["debate_state"]["current_response"] = bull_result.content
-            state["debate_state"]["round_count"] = round_num
-
-            # Bear发言
-            yield self._emit(
-                stage="debate",
-                status=StageStatus.IN_PROGRESS,
-                message=f"第 {round_num} 轮: 看跌研究员发言中..."
-            )
-
-            bear_result = self.bear_researcher.execute(state)
-            yield self._emit(
-                stage="debate_bear",
-                status=StageStatus.COMPLETED,
-                data={"content": bear_result.content[:300]},
-                message="看跌观点完成"
-            )
-
-            state["debate_state"]["current_response"] = bear_result.content
-
-        # Manager评判
-        yield self._emit(
-            stage="debate",
-            status=StageStatus.IN_PROGRESS,
-            message="研究经理评判中..."
-        )
-
-        manager_result = self.research_manager.execute(state)
-        state["debate_state"]["judge_decision"] = manager_result.content
-        state["debate_state"]["investment_plan"] = manager_result.content
+        for kind, stance, payload in self.debate_coordinator.iter_debate(
+            state, max_rounds=max_rounds
+        ):
+            if kind == "speech_started":
+                speaker = speaker_labels[stance][0]
+                yield self._emit(
+                    stage="debate",
+                    status=StageStatus.IN_PROGRESS,
+                    message=f"第 {payload} 轮: {speaker}发言中..."
+                )
+            elif kind == "speech":
+                _, done_message = speaker_labels[stance]
+                yield self._emit(
+                    stage=f"debate_{stance}",
+                    status=StageStatus.COMPLETED,
+                    data={"content": payload.content[:300]},
+                    message=done_message
+                )
+            elif kind == "judge":
+                yield self._emit(
+                    stage="debate",
+                    status=StageStatus.IN_PROGRESS,
+                    message="研究经理评判中..."
+                )
+            elif kind == "done":
+                # 与 run() 相同的映射：辩论历史、决策、置信度都写回 state
+                state["debate_state"] = self._debate_state(payload)
 
     def _run_risk_streaming(self, state: Dict) -> Iterator[StreamEvent]:
-        """流式执行风险辩论"""
+        """流式执行风险辩论（消费 RiskDebateCoordinator.iter_debate）"""
         from src.orchestrator.states import create_initial_risk_state
 
         max_rounds = self.config.max_risk_rounds
@@ -360,59 +351,35 @@ class StreamingWorkflow(AnalysisWorkflow):
         if not state.get("risk_debate_state"):
             state["risk_debate_state"] = create_initial_risk_state()
 
-        for round_num in range(1, max_rounds + 1):
-            # 激进
-            yield self._emit(
-                stage="risk",
-                status=StageStatus.IN_PROGRESS,
-                message=f"第 {round_num} 轮: 激进观点..."
-            )
-            aggressive_result = self.aggressive_analyst.execute(state)
-            yield self._emit(
-                stage="risk_aggressive",
-                status=StageStatus.COMPLETED,
-                data={"content": aggressive_result.content[:200]}
-            )
+        speaker_labels = {
+            "aggressive": "激进观点",
+            "conservative": "保守观点",
+            "neutral": "中性观点",
+        }
 
-            # 保守
-            yield self._emit(
-                stage="risk",
-                status=StageStatus.IN_PROGRESS,
-                message=f"第 {round_num} 轮: 保守观点..."
-            )
-            conservative_result = self.conservative_analyst.execute(state)
-            yield self._emit(
-                stage="risk_conservative",
-                status=StageStatus.COMPLETED,
-                data={"content": conservative_result.content[:200]}
-            )
-
-            # 中性
-            yield self._emit(
-                stage="risk",
-                status=StageStatus.IN_PROGRESS,
-                message=f"第 {round_num} 轮: 中性观点..."
-            )
-            neutral_result = self.neutral_analyst.execute(state)
-            yield self._emit(
-                stage="risk_neutral",
-                status=StageStatus.COMPLETED,
-                data={"content": neutral_result.content[:200]}
-            )
-
-        # 风险经理
-        yield self._emit(
-            stage="risk",
-            status=StageStatus.IN_PROGRESS,
-            message="风险经理评判中..."
-        )
-
-        manager_result = self.risk_manager.execute(state)
-
-        from src.orchestrator.states import create_initial_risk_state
-        state["risk_state"] = create_initial_risk_state()
-        state["risk_state"]["judge_decision"] = manager_result.content
-        state["risk_state"]["rating"] = manager_result.metadata.get("rating", "持有")
+        for kind, stance, payload in self.risk_coordinator.iter_debate(
+            state, max_rounds=max_rounds
+        ):
+            if kind == "speech_started":
+                yield self._emit(
+                    stage="risk",
+                    status=StageStatus.IN_PROGRESS,
+                    message=f"第 {payload} 轮: {speaker_labels[stance]}..."
+                )
+            elif kind == "speech":
+                yield self._emit(
+                    stage=f"risk_{stance}",
+                    status=StageStatus.COMPLETED,
+                    data={"content": payload.content[:300]}
+                )
+            elif kind == "judge":
+                yield self._emit(
+                    stage="risk",
+                    status=StageStatus.IN_PROGRESS,
+                    message="风险经理评判中..."
+                )
+            elif kind == "done":
+                state["risk_state"] = self._risk_state(payload)
 
 
 class ProgressTracker:

@@ -62,6 +62,50 @@ class FakeAdapter:
         return dict(FINANCIAL) if self.with_financial else {}
 
 
+class ScriptedLLM:
+    """按 system_prompt 关键词返回固定文本的假 LLM
+
+    供「流式路径与 run() 对齐」的测试使用：既记录调用，又能让各角色返回
+    可区分的确定性文本。关键词按声明顺序匹配，命中即返回。
+    """
+
+    # (关键词, 固定回复)，前面的命中即返回
+    SCRIPT = (
+        ("看跌", "看跌观点：建议观望。"),
+        ("看涨", "看涨观点：建议买入。"),
+        ("保守", "保守观点：谨慎观望。"),
+        ("中性", "中性观点：平衡配置。"),
+        ("激进", "激进观点：积极建仓。"),
+        ("风险经理", "**评级**：持有\n**风险提示**：关注波动"),
+        ("交易员", "FINAL TRANSACTION PROPOSAL: **HOLD**\n操作建议：观望"),
+        ("投资组合", "**评级**：持有\n**建议仓位**：30-50%"),
+    )
+
+    def __init__(self, name: str = "scripted"):
+        self.name = name
+        self.calls = []
+        self.model = f"scripted-{name}"
+
+    def _reply(self, system_prompt: str) -> str:
+        for keyword, reply in self.SCRIPT:
+            if keyword in system_prompt:
+                return reply
+        return "决策：持有。"
+
+    def chat_with_system(self, system_prompt="", user_message="", **kwargs):
+        self.calls.append((system_prompt, user_message))
+        return self._reply(system_prompt)
+
+    def chat(self, *args, **kwargs):
+        system_prompt = kwargs.get("system_prompt", "")
+        if not system_prompt and args:
+            system_prompt = str(args[0])
+        return self._reply(system_prompt)
+
+    def chat_with_system_structured(self, **kwargs):
+        return None
+
+
 class CapturingLLM:
     """记录每次 user_message 的假 LLM；结构化输出一律返回 None（走 fallback）"""
 

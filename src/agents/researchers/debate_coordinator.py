@@ -9,7 +9,7 @@
 4. 汇总辩论结果
 """
 
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, List, Optional, Iterator, Tuple
 from dataclasses import dataclass, field
 from src.agents.base import AgentResult
 from src.agents.researchers.bull_researcher import BullResearcher
@@ -75,6 +75,30 @@ class DebateCoordinator:
         Returns:
             辩论结果
         """
+        payload: Dict[str, Any] = {}
+        for kind, _, data in self.iter_debate(state, max_rounds=max_rounds):
+            if kind == "done":
+                payload = data
+        return payload
+
+    def iter_debate(
+        self,
+        state: Dict[str, Any],
+        max_rounds: Optional[int] = None
+    ) -> Iterator[Tuple[str, str, Any]]:
+        """
+        逐步执行辩论流程，供流式输出消费
+
+        产出：
+        - ("speech_started", stance, round_num)：即将发言
+        - ("speech", stance, AgentResult)：发言完成
+        - ("judge", "", None)：研究经理评判前
+        - ("done", "", Dict[str, Any])：与原 run_debate 返回形状一致的结果
+
+        Args:
+            state: 初始状态（包含分析师报告等）
+            max_rounds: 最大轮次（覆盖默认值）
+        """
         max_rounds = max_rounds or self.max_rounds
 
         # 初始化辩论状态
@@ -95,6 +119,7 @@ class DebateCoordinator:
             logger.info(f"{'='*50}")
 
             # 看涨研究员发言
+            yield ("speech_started", "bull", round_num)
             bull_result = self.bull.execute(state)
             self._update_debate_state(
                 debate_state, bull_result, "bull"
@@ -107,8 +132,10 @@ class DebateCoordinator:
                 "current_response": debate_state.current_response,
                 "round_count": debate_state.round_count
             }
+            yield ("speech", "bull", bull_result)
 
             # 看跌研究员发言
+            yield ("speech_started", "bear", round_num)
             bear_result = self.bear.execute(state)
             self._update_debate_state(
                 debate_state, bear_result, "bear"
@@ -121,6 +148,7 @@ class DebateCoordinator:
                 "current_response": debate_state.current_response,
                 "round_count": debate_state.round_count
             }
+            yield ("speech", "bear", bear_result)
 
             # 检查是否应该结束辩论
             if self._should_end_debate(debate_state):
@@ -138,11 +166,13 @@ class DebateCoordinator:
             "round_count": debate_state.round_count
         }
 
+        yield ("judge", "", None)
+
         manager_result = self.manager.execute(state)
         logger.info(f"[投资决策] {manager_result.content[:300]}...")
 
         # 返回结果
-        return {
+        yield ("done", "", {
             "debate_history": debate_state.history,
             "bull_history": debate_state.bull_history,
             "bear_history": debate_state.bear_history,
@@ -151,7 +181,7 @@ class DebateCoordinator:
             "confidence": manager_result.confidence,
             "rounds": debate_state.round_count,
             "manager_result": manager_result
-        }
+        })
 
     def _update_debate_state(
         self,

@@ -219,11 +219,7 @@ class AnalysisWorkflow:
             state["trade_decision"] = trade_result.content
 
             # Step 3.5: 计算量化风险指标（供风险辩论使用）
-            risk_metrics = self._calculate_risk_metrics(state)
-            if risk_metrics:
-                state["quantitative_risk_metrics"] = risk_metrics
-                logger.info(f"量化风险指标: 波动率={risk_metrics.get('volatility', 0):.1%}, "
-                           f"最大回撤={risk_metrics.get('max_drawdown', 0):.1%}")
+            self._attach_risk_metrics(state)
 
             # Step 4: 风险评估辩论
             logger.info("[4/5] 风险团队评估...")
@@ -325,6 +321,10 @@ class AnalysisWorkflow:
             max_rounds=self.config.max_debate_rounds
         )
 
+        return self._debate_state(result)
+
+    def _debate_state(self, result: Dict[str, Any]) -> Dict[str, Any]:
+        """把 DebateCoordinator 的返回映射为 state["debate_state"]"""
         return {
             "bull_history": result.get("bull_history", []),
             "bear_history": result.get("bear_history", []),
@@ -344,6 +344,10 @@ class AnalysisWorkflow:
             max_rounds=self.config.max_risk_rounds
         )
 
+        return self._risk_state(result)
+
+    def _risk_state(self, result: Dict[str, Any]) -> Dict[str, Any]:
+        """把 RiskDebateCoordinator 的返回映射为 state["risk_state"]"""
         return {
             "aggressive_history": result.get("aggressive_history", []),
             "conservative_history": result.get("conservative_history", []),
@@ -357,6 +361,14 @@ class AnalysisWorkflow:
             "rating": result.get("rating", "持有"),
             "confidence": result.get("confidence", 0.5)
         }
+
+    def _attach_risk_metrics(self, state: Dict[str, Any]) -> None:
+        """计算量化风险指标并写入 state（供风险辩论使用）"""
+        risk_metrics = self._calculate_risk_metrics(state)
+        if risk_metrics:
+            state["quantitative_risk_metrics"] = risk_metrics
+            logger.info(f"量化风险指标: 波动率={risk_metrics.get('volatility', 0):.1%}, "
+                       f"最大回撤={risk_metrics.get('max_drawdown', 0):.1%}")
 
     def _calculate_risk_metrics(self, state: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """

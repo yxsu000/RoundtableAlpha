@@ -130,19 +130,41 @@ class WebService:
         return str(value)[:10]
 
     def _stock_count(self) -> Optional[int]:
+        """股票数量：优先 list_all_stocks()，否则退回当日市场统计的 total_count。
+
+        真实 adapter（UnifiedDataSource / DuckDBWarehouseAdapter）没有
+        list_all_stocks，只有一个分支的话侧栏永远显示不出数量。
+        """
         lister = getattr(self.adapter, "list_all_stocks", None)
-        if not callable(lister):
+        if callable(lister):
+            try:
+                frame = lister()
+            except Exception:  # noqa: BLE001 - 状态查询不能拖垮页面
+                frame = None
+            if frame is not None:
+                try:
+                    return int(len(frame))
+                except TypeError:
+                    pass
+
+        stats = getattr(self.adapter, "get_market_statistics", None)
+        if not callable(stats):
             return None
         try:
-            frame = lister()
-        except Exception:  # noqa: BLE001 - 同上
+            info = stats() or {}
+        except Exception:  # noqa: BLE001
             return None
-        if frame is None:
+        if not isinstance(info, dict):
             return None
-        try:
-            return int(len(frame))
-        except TypeError:
-            return None
+        for key in ("total_count", "stock_count"):
+            value = info.get(key)
+            if value is None:
+                continue
+            try:
+                return int(value)
+            except (TypeError, ValueError):
+                continue
+        return None
 
     # -- 行情 ---------------------------------------------------------
     def kline(self, code: str, bars: int = 250) -> Dict[str, Any]:

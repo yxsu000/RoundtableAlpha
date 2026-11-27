@@ -28,10 +28,13 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from loguru import logger
 
 from src.web.runs import RunBusyError
+from src.web.serialize import to_jsonable
 from src.web.service import WebService
 
 #: 请求体上限：JSON 里只放一句话，1 MiB 已经很宽松。
 MAX_BODY_BYTES = 1024 * 1024
+#: 单条消息上限：超长的「分析 600036」不是分析请求，是误粘贴
+MAX_TEXT_CHARS = 32_000
 
 #: 超限时最多再读掉这么多字节：不读干净就回 413 并断开，客户端往往只看到
 #: "连接被重置" 而拿不到 413。超过这个量就放弃，直接断（本地服务，够用）。
@@ -74,6 +77,11 @@ def _origin_hostname(value: Optional[str]) -> Optional[str]:
         return urlsplit(value.strip()).hostname
     except ValueError:
         return None
+
+
+def _encode(payload: object) -> str:
+    """严格 JSON：NaN/Inf 归一成 null（浏览器 JSON.parse 不认 NaN 字面量）。"""
+    return json.dumps(to_jsonable(payload), ensure_ascii=False, allow_nan=False, default=str)
 
 
 def _content_type(path: Path) -> str:
@@ -251,6 +259,9 @@ class WebRequestHandler(BaseHTTPRequestHandler):
         if not isinstance(text, str):
             self._send_json(400, {"error": "缺少 text 字段"})
             return
+        if len(text) > MAX_TEXT_CHARS:
+            self._send_json(400, {"error": f"消息过长（上限 {MAX_TEXT_CHARS} 字符）"})
+            return
 
         try:
             run = self._service().chat(text)
@@ -287,8 +298,9 @@ class WebRequestHandler(BaseHTTPRequestHandler):
                     self.wfile.flush()
                     continue
                 seq = payload.get("seq", -1) if isinstance(payload, dict) else -1
-                data = json.dumps(payload, ensure_ascii=False, default=str)
-                frame = f"id: {seq}\nevent: {kind}\ndata: {data}\n\n"
+                data = _encode(payload)
+                prefix = f"id: {seq}\n" if seq >= 0 else ""
+                frame = f"{prefix}event: {kind}\ndata: {data}\n\n"
                 self.wfile.write(frame.encode("utf-8"))
                 self.wfile.flush()
                 if kind == "done":
@@ -333,7 +345,7 @@ class WebRequestHandler(BaseHTTPRequestHandler):
             remaining -= chunk
 
     def _send_json(self, status: int, payload: Any) -> None:
-        body = json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8")
+        body = _encode(payload).encode("utf-8")
         self._send_bytes(status, body, "application/json; charset=utf-8")
 
     def _send_file(self, path: Path) -> None:

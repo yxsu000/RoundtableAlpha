@@ -177,3 +177,35 @@ def test_foreign_origin_post_is_rejected(server):
 def test_bad_json_body_returns_400(server):
     status, body = _request(server[1], "POST", "/api/chat", body="{not json")
     assert status == 400 and "error" in body
+
+
+def test_oversized_body_is_rejected(server):
+    hp = server[1]
+    big = "x" * (1024 * 1024 + 1)
+    status, body = _request(hp, "POST", "/api/chat", body=big)
+    assert status == 413 and "error" in body
+
+
+def test_oversized_text_is_rejected(server):
+    status, body = _request(server[1], "POST", "/api/chat", body={"text": "分" * 32_001})
+    assert status == 400 and "过长" in body["error"]
+
+
+def test_wrong_host_header_is_rejected(server):
+    status, _ = _request(server[1], "POST", "/api/chat", body={"text": "x"},
+                         headers={"Host": "evil.example"})
+    assert status == 403
+
+
+def test_static_absolute_path_and_symlink_escape_blocked(server):
+    hp = server[1]
+    assert _request(hp, "GET", "/static//etc/passwd", raw=True)[0] == 404
+    assert _request(hp, "GET", "/static/%2Fetc%2Fpasswd", raw=True)[0] == 404
+    try:
+        (STATIC_DIR / "escape-link").symlink_to("/etc/passwd")
+    except OSError:
+        pytest.skip("本机不允许创建符号链接")
+    try:
+        assert _request(hp, "GET", "/static/escape-link", raw=True)[0] == 404
+    finally:
+        (STATIC_DIR / "escape-link").unlink(missing_ok=True)

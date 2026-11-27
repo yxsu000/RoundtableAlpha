@@ -11,14 +11,16 @@
 import math
 import re
 from datetime import date, datetime
-from typing import Any, Dict, List
+from typing import TYPE_CHECKING, Any, Dict, List
 
 import numpy as np
 import pandas as pd
 
 from src.agents.utils.facts import fact_rows, merge_facts
 from src.agents.utils.reports import _FACTS_ORDER, _REPORT_KEYS, _report_content
-from src.conversation.tools.base import ToolResult
+
+if TYPE_CHECKING:  # 只用于类型标注：真导入会把整个 tools 包（含配置加载）拉起来
+    from src.conversation.tools.base import ToolResult
 
 ACTION_LABELS = {
     "strong_buy": "强烈买入",
@@ -45,12 +47,18 @@ def to_jsonable(value: Any) -> Any:
     """
     if value is None:
         return None
+    if value is pd.NA or value is pd.NaT:  # 可空 dtype 的缺失值 / 空时间戳
+        return None
     if isinstance(value, (str, bool, int)):
         return value
     if isinstance(value, float):
         return value if math.isfinite(value) else None
     if isinstance(value, np.generic):
-        return to_jsonable(value.item())
+        item = value.item()
+        # np.longdouble / np.clongdouble 的 item() 仍返回 numpy 标量，直接递归会死循环
+        if isinstance(item, np.generic):
+            return str(item) if np.iscomplexobj(item) else to_jsonable(float(item))
+        return to_jsonable(item)
     if isinstance(value, pd.DataFrame):
         return {
             "columns": [str(column) for column in value.columns],
@@ -208,11 +216,14 @@ def _screen_payload(data: Any) -> Dict[str, Any]:
         }
     if isinstance(data, dict):
         rows = to_jsonable(data.get("rows") or data.get("data") or [])
+        count = data.get("count")
+        if count is None:
+            count = len(rows) if isinstance(rows, list) else 0
         return {
             "kind": "screen",
             "columns": to_jsonable(data.get("columns") or []),
             "rows": rows,
-            "count": int(data.get("count", len(rows) if isinstance(rows, list) else 0)),
+            "count": int(count),
         }
     return {"kind": "screen", "columns": [], "rows": [], "count": 0}
 
@@ -233,7 +244,7 @@ def _standard_payload(data: Any) -> Dict[str, Any]:
     }
 
 
-def tool_result_payload(tool_name: str, result: ToolResult) -> Dict[str, Any]:
+def tool_result_payload(tool_name: str, result: "ToolResult") -> Dict[str, Any]:
     """工具结果 → 界面 payload：公共键 + 按工具类型并入的专属结构"""
     payload: Dict[str, Any] = {
         "success": result.success,

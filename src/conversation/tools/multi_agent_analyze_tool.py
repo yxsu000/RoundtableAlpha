@@ -5,7 +5,7 @@
 提供深度多智能体协作分析功能
 """
 
-from typing import Dict, Any, Optional, List
+from typing import Dict, Any, Optional, List, Callable
 from datetime import datetime
 
 from src.conversation.tools.base import BaseTool, ToolResult
@@ -182,7 +182,8 @@ class MultiAgentAnalyzeTool(BaseTool):
         debate_rounds: int = 2,
         risk_rounds: int = 1,
         analysts: List[str] = None,
-        save_memory: bool = True
+        save_memory: bool = True,
+        event_sink: Optional[Callable[[StreamEvent], None]] = None
     ) -> ToolResult:
         """
         执行多智能体分析
@@ -193,6 +194,7 @@ class MultiAgentAnalyzeTool(BaseTool):
             risk_rounds: 风险辩论轮数 (0-2)
             analysts: 选择的分析师列表
             save_memory: 是否保存记忆
+            event_sink: 过程事件接收者；传入时不再占用终端进度条（Web 层用它写 SSE）
         """
         try:
             # 标准化代码
@@ -233,9 +235,11 @@ class MultiAgentAnalyzeTool(BaseTool):
             start_time = datetime.now()
 
             # 选择执行模式：流式或阻塞
-            if self.show_progress:
+            # 有 event_sink 时必须走流式路径——过程事件由工作流的 run_streaming 产出；
+            # 此时进度显示交给调用方，不再创建终端进度条。
+            if event_sink is not None or self.show_progress:
                 # 流式执行 + 进度显示
-                result = self._execute_with_progress(code, stock_name)
+                result = self._execute_with_progress(code, stock_name, event_sink=event_sink)
             else:
                 # 阻塞执行（无进度显示）
                 workflow = self._get_workflow()
@@ -322,25 +326,34 @@ class MultiAgentAnalyzeTool(BaseTool):
                 )
             return ToolResult(success=False, message=f"分析失败: {str(e)}")
 
-    def _execute_with_progress(self, code: str, stock_name: str) -> Dict[str, Any]:
+    def _execute_with_progress(
+        self,
+        code: str,
+        stock_name: str,
+        event_sink: Optional[Callable[[StreamEvent], None]] = None
+    ) -> Dict[str, Any]:
         """
         使用进度显示执行分析
 
         Args:
             code: 股票代码
             stock_name: 股票名称
+            event_sink: 过程事件接收者；传入时不创建 RichProgressDisplay
 
         Returns:
             分析结果
         """
-        # 创建进度显示器
-        display = RichProgressDisplay(verbose=self.verbose)
+        # 创建进度显示器（事件外送模式下由调用方负责展示，终端不再抢输出）
+        display = None
+        if event_sink is None:
+            display = RichProgressDisplay(verbose=self.verbose)
 
         # 获取流式工作流
         workflow = self._get_streaming_workflow()
 
         # 开始进度显示
-        display.start(code, stock_name)
+        if display is not None:
+            display.start(code, stock_name)
 
         # 执行流式分析，同时收集结果
         result = {}
@@ -349,8 +362,12 @@ class MultiAgentAnalyzeTool(BaseTool):
 
         try:
             for event in workflow.run_streaming(code, stock_name):
+                # 先外送，再走原有收集逻辑
+                if event_sink is not None:
+                    event_sink(event)
                 events.append(event)
-                display.update(event)
+                if display is not None:
+                    display.update(event)
 
                 # 收集最终结果
                 if event.stage == "workflow" and event.status == StageStatus.COMPLETED:
@@ -367,8 +384,9 @@ class MultiAgentAnalyzeTool(BaseTool):
 
         except Exception as e:
             logger.error(f"流式执行失败: {e}")
-            display.error_message = str(e)
-            display.finish()
+            if display is not None:
+                display.error_message = str(e)
+                display.finish()
             raise
 
         # 从 workflow 获取完整状态（内部状态）
@@ -391,8 +409,9 @@ class MultiAgentAnalyzeTool(BaseTool):
             result["stock_name"] = stock_name
 
         # 设置结果并完成显示
-        display.set_result(result)
-        display.finish()
+        if display is not None:
+            display.set_result(result)
+            display.finish()
 
         return result
 

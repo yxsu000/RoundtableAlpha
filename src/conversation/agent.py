@@ -5,11 +5,14 @@
 通过自然语言对话执行股票分析任务
 """
 
-from typing import Dict, Any, Optional, List
+from typing import Dict, Any, Optional, List, Callable
 from collections import defaultdict
+from dataclasses import dataclass
 from datetime import datetime
+import inspect
 import json
 import re
+import time
 import atexit
 
 from src.conversation.context import AgentContext
@@ -27,6 +30,52 @@ from src.utils.logger import get_logger
 from src.config import get_config
 
 logger = get_logger(__name__)
+
+
+# ============================================================
+# 过程事件与结构化出口
+# ============================================================
+
+# 事件接收者：Web 层用它把过程事件写进 SSE 流
+EventSink = Callable[[Dict[str, Any]], None]
+
+
+@dataclass
+class ChatOutcome:
+    """一次对话的结构化结果
+
+    Attributes:
+        text: 给用户看的回复正文（与旧 chat() 的返回值逐字相同）
+        tool: 本次调用的工具名，未调用工具时为 None
+        intent: 意图解析结果
+        result: 工具执行结果，未调用工具或抛出异常时为 None
+        error: 异常原文，正常结束为 None
+    """
+
+    text: str
+    tool: Optional[str] = None
+    intent: Optional[Dict[str, Any]] = None
+    result: Optional[ToolResult] = None
+    error: Optional[str] = None
+
+
+def _emit_event(
+    sink: Optional[EventSink],
+    stage: str,
+    status: str,
+    data: Any = None,
+    message: str = "",
+) -> None:
+    """向外送出一条事件；事件字典固定含 stage/status/data/message/timestamp 五键"""
+    if sink is None:
+        return
+    sink({
+        "stage": stage,
+        "status": status,
+        "data": data,
+        "message": message,
+        "timestamp": time.time(),
+    })
 
 
 # ============================================================
@@ -315,24 +364,70 @@ class StockAnalysisAgent:
         Returns:
             AI 回复
         """
+        return self.chat_with_trace(user_message).text
+
+    def chat_with_trace(
+        self,
+        user_message: str,
+        event_sink: Optional[EventSink] = None
+    ) -> ChatOutcome:
+        """
+        处理用户消息，并把过程事件外送给调用方
+
+        事件序列：
+        - `intent`：意图解析完成，data 含 intent/tool/arguments/matched_pattern
+        - `tool:<name>` started：工具开始执行，message 为工具描述首行
+        - `tool:<name>` completed/failed：工具结束，message 为 result.message
+        - 深度分析工具的 StreamEvent 原样转发（stage 由工作流决定）
+        - `reply`：无需工具时直接回复
+
+        Args:
+            user_message: 用户输入
+            event_sink: 事件接收者；为 None 时行为与旧 chat() 完全一致
+
+        Returns:
+            ChatOutcome
+        """
         logger.info(f"用户消息：{user_message}")
 
         # 增加对话轮次
         self.context.increment_turn()
+
+        intent_result: Dict[str, Any] = {}
+        tool_name: Optional[str] = None
+        result: Optional[ToolResult] = None
 
         try:
             # 1. 解析意图
             intent_result = self._parse_intent(user_message)
             logger.info(f"意图解析：{intent_result}")
 
+            _emit_event(event_sink, "intent", "completed", data={
+                "intent": intent_result.get("intent"),
+                "tool": intent_result.get("tool"),
+                "arguments": intent_result.get("arguments") or {},
+                "matched_pattern": intent_result.get("matched_pattern", "")
+            })
+
             # 2. 根据意图执行操作
             if intent_result.get("tool"):
                 # 执行工具
-                result = self._execute_tool_from_intent(intent_result)
+                tool_name = intent_result["tool"]
+                _emit_event(
+                    event_sink, f"tool:{tool_name}", "started",
+                    message=self._tool_headline(tool_name)
+                )
+                result = self._execute_tool_from_intent(intent_result, event_sink=event_sink)
+                _emit_event(
+                    event_sink, f"tool:{tool_name}",
+                    "completed" if result.success else "failed",
+                    message=result.message
+                )
                 response = self._format_response(result, user_message)
             else:
                 # 直接回复
                 response = self._chat_directly(user_message, intent_result)
+                _emit_event(event_sink, "reply", "completed")
 
             # 3. 保存历史
             self.history.append({"role": "user", "content": user_message})
@@ -342,11 +437,31 @@ class StockAnalysisAgent:
             if len(self.history) > 20:
                 self.history = self.history[-20:]
 
-            return response
+            return ChatOutcome(
+                text=response,
+                tool=tool_name,
+                intent=intent_result,
+                result=result
+            )
 
         except Exception as e:
             logger.error(f"处理消息失败：{e}")
-            return f"抱歉，处理您的请求时出错：{str(e)}"
+            # 已经开始执行工具才补 failed 事件，避免凭空造出 `tool:None`
+            if tool_name:
+                _emit_event(event_sink, f"tool:{tool_name}", "failed", message=str(e))
+            return ChatOutcome(
+                text=f"抱歉，处理您的请求时出错：{str(e)}",
+                tool=tool_name,
+                intent=intent_result or None,
+                error=str(e)
+            )
+
+    def _tool_headline(self, tool_name: str) -> str:
+        """工具描述首行，作为 started 事件的说明文案"""
+        tool = self.registry.get(tool_name)
+        description = str(getattr(tool, "description", "") or "") if tool else ""
+        lines = description.splitlines()
+        return lines[0].strip() if lines else ""
 
     def _parse_intent(self, user_message: str) -> Dict[str, Any]:
         """
@@ -752,7 +867,11 @@ class StockAnalysisAgent:
             "matched_pattern": "none"
         }
 
-    def _execute_tool_from_intent(self, intent: Dict[str, Any]) -> ToolResult:
+    def _execute_tool_from_intent(
+        self,
+        intent: Dict[str, Any],
+        event_sink: Optional[EventSink] = None
+    ) -> ToolResult:
         """根据意图执行工具"""
         tool_name = intent.get("tool")
         arguments = intent.get("arguments") or {}
@@ -807,13 +926,28 @@ class StockAnalysisAgent:
             return ToolResult(success=False, message=error)
 
         # 执行
-        result = tool.execute(**arguments)
+        if event_sink is not None and self._accepts_event_sink(tool):
+            # 工具发出的是 StreamEvent，外送前统一转成五键事件字典
+            def tool_sink(event):
+                event_sink(event.to_dict())
+
+            result = tool.execute(event_sink=tool_sink, **arguments)
+        else:
+            result = tool.execute(**arguments)
 
         # 更新上下文
         if result.success and result.context_update:
             self._update_context(result)
 
         return result
+
+    @staticmethod
+    def _accepts_event_sink(tool: BaseTool) -> bool:
+        """工具是否支持过程事件外送（目前只有深度分析工具支持）"""
+        try:
+            return "event_sink" in inspect.signature(tool.execute).parameters
+        except (TypeError, ValueError):
+            return False
 
     def _update_context(self, result: ToolResult):
         """更新上下文"""

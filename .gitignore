@@ -101,6 +101,9 @@ secrets/
 .secrets
 
 # Output files
+# 运行时产物：conversation/agent.py 的 export_report 每次退出都会重写
+intent_stats_report.json
+*.bak-*
 output/
 results/
 *.csv

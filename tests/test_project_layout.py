@@ -63,3 +63,21 @@ def test_removed_providers_rejected(monkeypatch):
     for provider in ("claude", "qwen"):
         with pytest.raises(ValueError, match="不支持的LLM提供商"):
             create_llm_client(provider=provider, api_key="x", model="y")
+
+
+# requirements.txt 已移除的依赖：代码里不得再 import，否则装不回来（防回流）
+REMOVED_DEPS = [
+    "tushare", "aiohttp", "pandas_ta", "langchain", "sqlalchemy",
+    "matplotlib", "plotly", "fastapi", "uvicorn", "streamlit",
+    "apscheduler", "tqdm", "anthropic", "pytest_asyncio",
+]
+
+
+def test_removed_dependencies_not_imported():
+    offenders = []
+    for py in (ROOT / "src").rglob("*.py"):
+        text = py.read_text(encoding="utf-8", errors="ignore")
+        for dep in REMOVED_DEPS:
+            if f"import {dep}" in text or f"from {dep}" in text:
+                offenders.append(f"{py.relative_to(ROOT)}: {dep}")
+    assert offenders == []

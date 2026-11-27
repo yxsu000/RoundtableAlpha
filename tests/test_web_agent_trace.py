@@ -122,3 +122,13 @@ def test_sink_failure_does_not_break_analysis():
     assert out.error is None
     assert out.text == "报告 000001"
     assert out.result is not None and out.result.success
+
+
+def test_streaming_tool_with_broken_sink_still_returns_result():
+    """流式工具 + 断连 sink：events 外送全失败，分析结果仍完整。"""
+    def broken_sink(event):
+        raise BrokenPipeError("client gone")
+
+    out = _agent(StreamingEchoTool()).chat_with_trace("分析 000001", event_sink=broken_sink)
+    assert out.error is None and out.text == "报告 000001"
+    assert out.result is not None and out.result.success

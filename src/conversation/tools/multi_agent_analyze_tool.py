@@ -18,6 +18,26 @@ from src.utils.logger import get_logger
 logger = get_logger(__name__)
 
 
+def _last_speech(history: Any, limit: int) -> str:
+    """从多空历史里取最后一段发言，截断到 limit。
+
+    DebateCoordinator 的 bull_history / bear_history 是**字符串**（逐轮 ``+=`` 拼接），
+    不是列表；按列表取 ``[-1]`` 只会拿到最后一个换行符，摘要就变成空行。
+    这里同时兼容字符串与列表两种形状。
+    """
+    if isinstance(history, (list, tuple)):
+        history = history[-1] if history else ""
+    text = str(history or "")
+    # 只展示最后一轮，避免把历史全量塞进摘要
+    idx = text.rfind("[Round ")
+    if idx > 0:
+        text = text[idx:]
+    text = text.strip()
+    if len(text) > limit:
+        text = text[:limit].rstrip() + "..."
+    return text
+
+
 class MultiAgentAnalyzeTool(BaseTool):
     """
     多智能体分析工具
@@ -470,30 +490,26 @@ class MultiAgentAnalyzeTool(BaseTool):
         if debate_state:
             lines.append("\n## [DEBATE] 多空辩论摘要")
             lines.append("-" * 40)
-            lines.append(f"辩论轮数: {debate_state.get('round_count', 0)}")
+            # round_count 记的是发言次数（多空各发一次算一轮）
+            speeches = debate_state.get("round_count") or 0
+            lines.append(f"辩论轮数: {max(1, (speeches + 1) // 2) if speeches else 0}")
 
             # 看涨观点摘要
-            bull_history = debate_state.get("bull_history", [])
-            if bull_history:
+            last_bull = _last_speech(debate_state.get("bull_history"), 200)
+            if last_bull:
                 lines.append("\n**看涨观点**:")
-                last_bull = bull_history[-1] if bull_history else ""
-                if len(last_bull) > 200:
-                    last_bull = last_bull[:200] + "..."
                 lines.append(last_bull)
 
             # 看跌观点摘要
-            bear_history = debate_state.get("bear_history", [])
-            if bear_history:
+            last_bear = _last_speech(debate_state.get("bear_history"), 200)
+            if last_bear:
                 lines.append("\n**看跌观点**:")
-                last_bear = bear_history[-1] if bear_history else ""
-                if len(last_bear) > 200:
-                    last_bear = last_bear[:200] + "..."
                 lines.append(last_bear)
 
             # 研究主管判断
             if debate_state.get("judge_decision"):
                 lines.append("\n**研究主管判断**:")
-                judge_text = debate_state["judge_decision"]
+                judge_text = str(debate_state["judge_decision"])
                 if len(judge_text) > 300:
                     judge_text = judge_text[:300] + "..."
                 lines.append(judge_text)

@@ -202,12 +202,10 @@ class AnalysisWorkflow:
             state.update(analyst_results)
 
             # 获取股票名称
-            if not stock_name:
-                # 尝试从分析结果获取
-                for result in analyst_results.values():
-                    if hasattr(result, 'metadata') and result.metadata.get('stock_name'):
-                        state["stock_name"] = result.metadata["stock_name"]
-                        break
+            if not state.get("stock_name"):
+                # 分析师结果已转成 dict（不再是 AgentResult），
+                # 原来的 metadata 回填分支永远进不去，这里直接查一次基础信息
+                state["stock_name"] = self._resolve_stock_name(stock_code)
 
             # Step 2: 研究员辩论
             logger.info("[2/5] 研究员多空辩论...")
@@ -248,6 +246,17 @@ class AnalysisWorkflow:
 
         logger.info(f"分析完成: {stock_code}")
         return dict(state)
+
+    def _resolve_stock_name(self, stock_code: str) -> str:
+        """解析股票名称；查不到返回空串（报告会退回显示代码）。"""
+        if not self.adapter:
+            return ""
+        try:
+            info = self.adapter.get_stock_info(stock_code) or {}
+            return str(info.get("name") or "")
+        except Exception as e:
+            logger.warning(f"获取股票名称失败: {e}")
+            return ""
 
     def _run_analysts(self, state: Dict[str, Any]) -> Dict[str, Any]:
         """执行分析师团队分析"""

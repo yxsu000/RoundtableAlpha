@@ -479,6 +479,33 @@ class TestPerformance:
         assert elapsed < 1.0
 
 
+# ==================== 报告渲染 ====================
+
+def test_format_result_renders_debate_speeches_and_stock_name():
+    """多空历史是字符串，渲染不能当列表取；股票名要出现在标题里。"""
+    from src.conversation.tools.multi_agent_analyze_tool import MultiAgentAnalyzeTool
+
+    tool = MultiAgentAnalyzeTool(None, None)
+    result = {
+        "stock_code": "300308",
+        "stock_name": "中际旭创",
+        "final_decision": "持有",
+        "debate_state": {
+            "bull_history": "\n[Round 1]\n看涨理由：订单饱满\n",
+            "bear_history": "\n[Round 2]\n看跌理由：估值偏高\n",
+            "round_count": 2,  # 多空各一次发言 = 1 轮
+            "judge_decision": "投资建议：持有",
+        },
+    }
+
+    text = tool._format_result(result, 1.0)
+
+    assert "[AGENT] 中际旭创(300308)" in text
+    assert "辩论轮数: 1" in text
+    assert "看涨理由：订单饱满" in text
+    assert "看跌理由：估值偏高" in text
+
+
 # ==================== 运行测试 ====================
 
 if __name__ == "__main__":

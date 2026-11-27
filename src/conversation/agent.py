@@ -66,16 +66,23 @@ def _emit_event(
     data: Any = None,
     message: str = "",
 ) -> None:
-    """向外送出一条事件；事件字典固定含 stage/status/data/message/timestamp 五键"""
+    """向外送出一条事件；事件字典固定含 stage/status/data/message/timestamp 五键
+
+    外送失败不能影响分析本身：Web 端断连、事件队列满或序列化出错时，
+    吞掉异常只记一条 warning —— 分析结果仍要正常返回。
+    """
     if sink is None:
         return
-    sink({
-        "stage": stage,
-        "status": status,
-        "data": data,
-        "message": message,
-        "timestamp": time.time(),
-    })
+    try:
+        sink({
+            "stage": stage,
+            "status": status,
+            "data": data,
+            "message": message,
+            "timestamp": time.time(),
+        })
+    except Exception as e:  # noqa: BLE001 - 事件通道故障不应中断分析
+        logger.warning(f"事件外送失败（已忽略）: {type(e).__name__}: {e}")
 
 
 # ============================================================
@@ -396,6 +403,7 @@ class StockAnalysisAgent:
         intent_result: Dict[str, Any] = {}
         tool_name: Optional[str] = None
         result: Optional[ToolResult] = None
+        terminal_emitted = False
 
         try:
             # 1. 解析意图
@@ -423,6 +431,7 @@ class StockAnalysisAgent:
                     "completed" if result.success else "failed",
                     message=result.message
                 )
+                terminal_emitted = True
                 response = self._format_response(result, user_message)
             else:
                 # 直接回复
@@ -446,8 +455,9 @@ class StockAnalysisAgent:
 
         except Exception as e:
             logger.error(f"处理消息失败：{e}")
-            # 已经开始执行工具才补 failed 事件，避免凭空造出 `tool:None`
-            if tool_name:
+            # 已经开始执行工具且还没发过终态事件，才补 failed；
+            # 否则会出现 completed 之后又 failed 的自相矛盾序列
+            if tool_name and not terminal_emitted:
                 _emit_event(event_sink, f"tool:{tool_name}", "failed", message=str(e))
             return ChatOutcome(
                 text=f"抱歉，处理您的请求时出错：{str(e)}",
@@ -461,7 +471,8 @@ class StockAnalysisAgent:
         tool = self.registry.get(tool_name)
         description = str(getattr(tool, "description", "") or "") if tool else ""
         lines = description.splitlines()
-        return lines[0].strip() if lines else ""
+        headline = lines[0].strip() if lines else ""
+        return headline or tool_name
 
     def _parse_intent(self, user_message: str) -> Dict[str, Any]:
         """
@@ -927,9 +938,13 @@ class StockAnalysisAgent:
 
         # 执行
         if event_sink is not None and self._accepts_event_sink(tool):
-            # 工具发出的是 StreamEvent，外送前统一转成五键事件字典
+            # 工具发出的是 StreamEvent，外送前统一转成五键事件字典。
+            # 转换层同样要容错：sink 由调用方提供，不能因它抛错而毁掉一次分析。
             def tool_sink(event):
-                event_sink(event.to_dict())
+                try:
+                    event_sink(event.to_dict())
+                except Exception as e:  # noqa: BLE001
+                    logger.warning(f"流式事件外送失败（已忽略）: {type(e).__name__}: {e}")
 
             result = tool.execute(event_sink=tool_sink, **arguments)
         else:

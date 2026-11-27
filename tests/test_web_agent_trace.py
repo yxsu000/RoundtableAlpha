@@ -84,3 +84,41 @@ def test_multi_agent_tool_forwards_events_without_rich_display(monkeypatch):
     result = tool.execute("000001", debate_rounds=1, risk_rounds=1, save_memory=False, event_sink=events.append)
     assert result.success and events[0].stage == "workflow" and events[-1].status == StageStatus.COMPLETED
     rich.assert_not_called()
+
+
+class StreamingEchoTool(EchoTool):
+    """带流式事件的替身：验证 agent 把 StreamEvent 对象转成五键事件字典。"""
+
+    def execute(self, code, depth="standard", style="professional", event_sink=None):
+        from src.orchestrator.streaming import StageStatus, StreamEvent
+
+        if event_sink is not None:
+            event_sink(StreamEvent(
+                stage="analysts",
+                status=StageStatus.COMPLETED,
+                data={"analyst_count": 4},
+                message="四路分析完成",
+            ))
+        return ToolResult(success=True, data={"code": code}, display_text=f"报告 {code}")
+
+
+def test_stream_event_is_converted_to_five_key_dict():
+    events = []
+    out = _agent(StreamingEchoTool()).chat_with_trace("分析 000001", event_sink=events.append)
+    assert out.text == "报告 000001"
+    forwarded = [e for e in events if e["stage"] == "analysts"]
+    assert len(forwarded) == 1
+    assert forwarded[0]["status"] == "completed"
+    assert forwarded[0]["data"] == {"analyst_count": 4}
+    assert {"stage", "status", "data", "message", "timestamp"} <= set(forwarded[0])
+
+
+def test_sink_failure_does_not_break_analysis():
+    """Web 端断连时 sink 会抛错；分析结果仍必须正常返回。"""
+    def broken_sink(event):
+        raise ConnectionResetError("client gone")
+
+    out = _agent(EchoTool()).chat_with_trace("分析 000001", event_sink=broken_sink)
+    assert out.error is None
+    assert out.text == "报告 000001"
+    assert out.result is not None and out.result.success

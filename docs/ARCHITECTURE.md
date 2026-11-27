@@ -108,9 +108,14 @@ reports.events_block()                     # 渲染成区块，标注哪些事�
 - 采集器带**文件缓存**（`data/cache/akshare/*.parquet`，默认 TTL 4 小时）：
   读缓存时按 mtime 判过期，过期即 `unlink`；`scripts/daily_update.py` 启动时再按 TTL 全量清扫一次。
   历史教训：只判过期不删除，4 个月累积了 219,406 个文件 / 1.8G。
-- 运维脚本：`init_warehouse.py`（全量建仓）、`daily_update.py`（每日增量）、
-  `backfill_financials.py` / `backfill_industry.py` / `backfill_valuation.py`（回补）、
-  `pull_valuation.py`（单日 PE/PB 快照，每日更新不含估值，这个脚本是唯一写入方）。
+- 运维脚本：`init_warehouse.py`（全量建仓）、`daily_update.py`（每日增量：个股日K + 指数日K）、
+  `backfill_financials.py` / `backfill_industry.py` / `backfill_valuation.py`（历史回补）。
+- **估值（PE/PB）单独一条链路**：`fact_stock_valuation` 里的历史与当日数据全部来自
+  `scripts/backfill_valuation.py`（百度股市通，`source = baidu_ttm`）。
+  `scripts/pull_valuation.py` 走腾讯快照，但腾讯的批量接口已对高频请求返回 403，
+  且表里没有任何腾讯来源的行——**实际维护估值的是 backfill，不是 pull**。
+- 指数日K只由 `daily_update.py` 末尾的 `_update_indexes()` 维护（补最近 5 天，按 (code,date) 幂等）；
+  历史上它只写在 bootstrap 里，导致 2026-07-30 之后指数再没更新过。
 
 ## 七、LLM 层
 

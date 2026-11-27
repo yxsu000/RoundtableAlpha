@@ -85,14 +85,14 @@ TAVILY_API_KEY=your-tavily-key
 初始化数据仓库：
 
 ```bash
-# 全量初始化（首次使用）
-python scripts/bootstrap.py
+# 全量初始化（首次使用：dim_stock + 个股日K + 指数日K）
+python scripts/init_warehouse.py
 
-# 或手动拉取估值数据
-python scripts/pull_valuation.py
-
-# 每日增量更新
+# 每日增量更新（个股日K + 指数日K）
 python scripts/daily_update.py --workers 8
+
+# 估值（PE/PB）单独回补，可中断续传；数据源为百度股市通（baidu_ttm）
+python scripts/backfill_valuation.py --start 2024-01-01
 ```
 
 ### 4. 运行
@@ -233,8 +233,8 @@ stock_analysis/
     ├── verify_*.py             # 6 个验收脚本（units/contracts/trend/data/offline/review_fixes）
     ├── daily_update.py         # 每日增量更新
     ├── init_warehouse.py       # 全量建仓
-    ├── pull_valuation.py       # 单日 PE/PB 快照
-    └── backfill_*.py           # 财务/行业/估值历史回补
+    ├── pull_valuation.py       # 腾讯 PE/PB 快照（备用；高频请求会被 403）
+    └── backfill_*.py           # 财务/行业/估值历史回补（估值走百度 TTM，是表里的实际来源）
 ```
 
 架构细节（深度分析 5 阶段、facts 数值契约、事件区块、数据与 LLM 层）见

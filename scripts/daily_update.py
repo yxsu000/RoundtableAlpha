@@ -16,6 +16,7 @@ if sys.platform == 'win32':
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from src.data.pipelines.daily_update_pipeline import DailyUpdatePipeline
+from src.data.collectors.base import purge_expired_cache
 from src.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -116,6 +117,11 @@ def main():
     else:
         print("股票池: 全部股票（从 dim_stock 读取）")
     print("="*60)
+
+    # 缓存只按 mtime 判过期，过期文件不会被复用，顺手清扫一次
+    cache_ttl_seconds = 4 * 3600
+    removed = purge_expired_cache("./data/cache/akshare", ttl_seconds=cache_ttl_seconds)
+    logger.info(f"清理过期缓存 {removed} 个")
 
     result = DailyUpdatePipeline(db_path=args.db_path).run(
         trade_date=args.trade_date,

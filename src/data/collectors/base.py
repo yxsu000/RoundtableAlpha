@@ -19,6 +19,27 @@ from src.utils.logger import get_logger
 logger = get_logger(__name__)
 
 
+def purge_expired_cache(cache_dir, ttl_seconds: float) -> int:
+    """删除 cache_dir 下 mtime 早于 ttl 的 parquet 缓存，返回删除数量。
+
+    缓存只按 mtime 判过期，过期文件既不会被复用、也不会自行消失，
+    所以需要定期清扫，否则目录会无限增长。
+    """
+    root = Path(cache_dir)
+    if not root.is_dir():
+        return 0
+    cutoff = time.time() - ttl_seconds
+    removed = 0
+    for f in root.glob("*.parquet"):
+        try:
+            if f.stat().st_mtime < cutoff:
+                f.unlink()
+                removed += 1
+        except OSError:
+            continue
+    return removed
+
+
 class BaseCollector:
     """数据采集器基类"""
 
@@ -94,9 +115,10 @@ class BaseCollector:
         cache_file = self.cache_dir / f"{cache_key}.parquet"
         if not cache_file.exists():
             return None
-        # 检查过期
+        # 检查过期：过期文件永不复用，顺手删掉，避免目录无限增长
         age = time.time() - cache_file.stat().st_mtime
         if age > self.cache_ttl_seconds:
+            cache_file.unlink(missing_ok=True)
             return None
         try:
             df = pd.read_parquet(cache_file)

@@ -254,3 +254,40 @@ if __name__ == "__main__":
     print("\n" + "=" * 60)
     print("测试完成")
     print("=" * 60)
+
+
+# ==================== 缓存过期清理 ====================
+# 文件缓存只按 mtime 判过期，此前过期文件既不复用也不删除，
+# 4 个月累积了 21.9 万个文件 / 1.8G。
+
+import os
+import time
+
+
+def test_purge_expired_cache_removes_only_stale(tmp_path):
+    from src.data.collectors.base import purge_expired_cache
+
+    old, new = tmp_path / "old.parquet", tmp_path / "new.parquet"
+    old.write_bytes(b"")
+    new.write_bytes(b"")
+    stale = time.time() - 7200
+    os.utime(old, (stale, stale))
+
+    removed = purge_expired_cache(tmp_path, ttl_seconds=3600)
+
+    assert removed == 1
+    assert not old.exists()
+    assert new.exists()
+
+
+def test_read_cache_deletes_expired_entry(tmp_path):
+    from src.data.collectors.base import BaseCollector
+
+    collector = BaseCollector(cache_dir=str(tmp_path), cache_ttl_hours=0.001)
+    f = tmp_path / "abc.parquet"
+    f.write_bytes(b"")
+    stale = time.time() - 600
+    os.utime(f, (stale, stale))
+
+    assert collector._read_cache("abc") is None
+    assert not f.exists()

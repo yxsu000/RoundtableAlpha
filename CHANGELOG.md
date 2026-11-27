@@ -2,6 +2,36 @@
 
 ---
 
+## [v2.4.0] - 2026-11-27 项目瘦身与规范化
+
+### 删除
+- `src/agent/`（3,836 行）与 `src/analysis/llm/`（1,913 行）两份死代码
+  （`src/agent/agent.py` 与 `src/conversation/agent.py` 已漂移 368 行，属于过期分叉而非副本）
+- `src/report/`、`src/analysis/market.py`、`src/agents/types.py`、`src/utils/helpers.py`、
+  `src/data/storage/`、`src/conversation/utils/formatter.py`
+- `StockChatEngine`、`ClaudeClient`、`QwenClient` 及其影子工厂 `prompt_manager.create_llm_client`
+- `scripts/` 下 20 个 2026-07-29 的一次性脚本（`scripts/` 32 → 12）
+- `requirements.txt` 中 13 个零引用依赖（tushare / aiohttp / pandas-ta / langchain /
+  sqlalchemy / matplotlib / plotly / fastapi / uvicorn / streamlit / apscheduler / tqdm / anthropic）
+
+### 修复
+- 文件缓存过期后不再被复用、却也不会被删除，4 个月累积 219,406 个文件 / 1.8G。
+  现在 `_read_cache` 过期即 `unlink`，`daily_update.py` 启动时按 TTL 再清扫一次。
+- `UnifiedDataSource` 的 `enable_legacy_csmar` 参数与 `csmar` 字段实际是空实现（CSMAR 适配器早已删除），
+  一并移除，降级链从"三级（含 CSMAR）"订正为"两级（DuckDB → AKShare）"。
+
+### 规范化
+- `pyproject.toml` 统一 pytest 配置：`--basetemp=./.pytest_tmp`、`-m 'not live'`；
+  两个实盘测试由 `--ignore` 改为 `pytestmark = pytest.mark.live`
+- 新增 `tests/test_project_layout.py`：守卫已删模块不复活、`src/` 不 import 已移除依赖、
+  缓存清理语义、provider 收敛
+- 依赖清单收敛到 17 个（保留 `pyarrow`：无 import 但 pandas parquet IO 必需）
+- `intent_stats_report.json` 每次退出重写，移出 git 索引
+- 文档：`docs/ARCHITECTURE.md` 按当前实现重写（5 阶段 / facts 契约 / 事件区块 / 双层 LLM）；
+  12 份冻结在 3–7 月的文档移入 `docs/archive/`，外部研究笔记移入 `docs/reference/`
+
+---
+
 ## [v2.3.0] - 2026-08-14 双层LLM架构与结构化决策输出升级
 
 ### 双层 LLM 架构（quick / deep）
@@ -268,7 +298,7 @@ print(result["final_decision"])  # 详细决策
 3. 记忆学习循环未深度激活
 
 ### 升级指南
-详见 `docs/UPGRADE_PROGRESS.md`
+详见 `docs/archive/UPGRADE_PROGRESS.md`（历史文档，已归档）
 
 ---
 

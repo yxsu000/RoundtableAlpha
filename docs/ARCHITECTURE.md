@@ -1,164 +1,146 @@
-# 系统架构文档
+# 系统架构
 
-> 最后更新: 2026-07-26 (v2.1.0 架构重构后)
+> 最后更新：2026-11-27（v2.4.0 瘦身后）
+> 本文是架构正典。历史方案见 `docs/archive/`，不要按归档文档实施。
 
-## 分层架构
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                        入口层 (Entry)                            │
-│   interact.py / interact_simple.py / scripts/                    │
-└────────────────────────────┬────────────────────────────────────┘
-                             │
-┌────────────────────────────▼────────────────────────────────────┐
-│                    应用编排层 (src/application/)                   │
-│  LLMStockAnalyzer │ LLMReportGenerator │ StockChatEngine         │
-│  AnalysisPipeline (选股→分析→推荐)                                │
-└────────────────────────────┬────────────────────────────────────┘
-                             │
-          ┌──────────────────┼──────────────────┐
-          ▼                                     ▼
-┌─────────────────────┐           ┌─────────────────────────────┐
-│ 对话Agent (v1轻量)   │           │ 多Agent系统 (v2深度)          │
-│ src/conversation/    │           │ src/agents/ + src/orchestrator│
-│ StockAnalysisAgent   │           │ AnalystTeam → Debate →       │
-│ + Tools              │           │ RiskTeam → Trader → Portfolio │
-└────────┬────────────┘           └──────────────┬──────────────┘
-         │                                       │
-┌────────▼───────────────────────────────────────▼────────────────┐
-│                    核心分析层 (src/analysis/)                      │
-│  StockAnalyzer │ MarketAnalyzer │ PositionAnalyzer               │
-│  TechnicalIndicators │ PatternRecognizer │ VolumePriceAnalyzer    │
-│  AnalysisContext │ strategies/ (选股策略)                         │
-│  ⚠️ 纯量化计算，不依赖 LLM                                       │
-└─────────────────────────────────────────────────────────────────┘
-                             │
-┌────────────────────────────▼────────────────────────────────────┐
-│                    基础设施层 (Infrastructure)                    │
-│  src/llm/ (LLM客户端)  │  src/memory/ (经验记忆)                 │
-│  src/data/ (数据源)     │  src/utils/ (日志/缓存/错误处理)         │
-│  src/types.py (Protocol + TypedDict)                             │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-## 目录结构
+## 一、分层结构
 
 ```
-src/
-├── __init__.py              # 顶层导出
-├── types.py                 # 类型定义 (DataSourceProtocol, TypedDict)
-├── config.py                # 配置管理
-│
-├── analysis/                # 核心量化分析（无LLM依赖）
-│   ├── indicators.py        # 技术指标 (MA/MACD/KDJ/RSI/BOLL/ATR)
-│   ├── patterns.py          # K线形态识别 (14种经典形态)
-│   ├── volume_price.py      # 量价分析 (OBV/VWAP/资金流)
-│   ├── stock.py             # 个股综合分析 + 评分
-│   ├── market.py            # 大盘分析
-│   ├── position.py          # 持仓分析
-│   ├── context.py           # AnalysisContext (分析结果数据对象)
-│   ├── strategies/          # 选股策略 (Strategy模式)
-│   │   ├── base.py          # BaseStrategy + CompositeStrategy
-│   │   ├── value_strategy.py
-│   │   ├── trend_strategy.py
-│   │   ├── growth_strategy.py
-│   │   └── screener.py      # StockScreener (Facade)
-│   └── llm/                 # ⚠️ 已废弃，桥接到 src/application
-│
-├── application/             # 应用编排层
-│   ├── llm_analyzer.py      # LLMStockAnalyzer (LLM增强分析)
-│   ├── report_generator.py  # LLMReportGenerator (报告生成)
-│   ├── chat_engine.py       # StockChatEngine (对话引擎)
-│   └── pipeline.py          # AnalysisPipeline (选股→分析管道)
-│
-├── conversation/            # 对话式Agent (原 src/agent/)
-│   ├── agent.py             # StockAnalysisAgent (意图识别+工具路由)
-│   ├── context.py           # AgentContext (对话状态)
-│   ├── tools/               # 工具集 (analyze/screen/compare/info/market)
-│   └── utils/               # 格式化、股票名称解析
-│
-├── agents/                  # 多Agent深度分析系统
-│   ├── base.py              # BaseAgent + AgentResult
-│   ├── analysts/            # 分析团队 (技术/基本面/新闻/情绪)
-│   ├── researchers/         # 多空辩论 (Bull vs Bear + 评审)
-│   ├── risk/                # 风险辩论 (激进/保守/中性 + 评审)
-│   ├── trader/              # 交易决策
-│   └── portfolio/           # 组合管理 (最终裁决)
-│
-├── orchestrator/            # 工作流编排
-│   ├── workflow.py          # AnalysisWorkflow (5步流水线)
-│   ├── streaming.py         # StreamingWorkflow (实时事件)
-│   └── progress_display.py  # 终端进度条
-│
-├── llm/                     # LLM客户端抽象
-│   ├── base.py              # BaseLLMClient (ABC)
-│   ├── openai_client.py
-│   ├── claude_client.py
-│   ├── qwen_client.py
-│   └── prompt_manager.py
-│
-├── memory/                  # 经验记忆
-│   ├── experience_memory.py # BM25经验检索
-│   └── reflection.py        # LLM反思系统
-│
-├── data/                    # 数据源
-│   ├── unified_data_source.py  # UnifiedDataSource (主数据源)
-│   └── ...
-│
-├── utils/                   # 工具
-│   ├── logger.py            # loguru日志
-│   ├── cache.py             # 三层缓存 (内存/文件/分析)
-│   ├── error_handler.py     # 错误处理 (retry/circuit_breaker/safe_execute)
-│   └── helpers.py           # 通用工具函数
-│
-└── report/                  # 报告模板 (v1)
+interact.py / interact_simple.py        # 入口：读 .env → create_llm_pair() → StockAnalysisAgent
+└── src/conversation/                   # 对话层（唯一实现）
+    ├── agent.py                        # 意图识别（规则优先，LLM 兜底）+ 工具分发 + 追问
+    ├── context.py                      # 会话上下文
+    ├── tools/                          # 8 个工具，见下表
+    └── utils/stock_resolver.py         # 三级股票名称解析（代码 / 名称 / 模糊）
+        ↓
+src/orchestrator/                       # 编排层（仅深度分析使用）
+├── workflow.py                         # 5 阶段串行流程 + facts/events 注入
+├── streaming.py                        # 流式版本（阶段回调）
+├── progress_display.py                 # Rich 进度条
+└── states.py                           # AnalysisState / WorkflowConfig
+        ↓
+src/agents/                             # 智能体层
+├── analysts/                           # 4 分析师并行（技术/基本面/新闻/情绪）
+├── researchers/                        # 多空辩论 + 研究经理
+├── trader/                             # 交易员
+├── risk/                               # 三方风险辩论 + 风险经理
+├── portfolio/                          # 投资组合经理（最终决策）
+└── utils/                              # facts 契约 / 报告渲染 / 事件区块 / 分析工具
+        ↓
+src/analysis/                           # 纯量化（不依赖 LLM）
+├── stock.py indicators.py patterns.py volume_price.py position.py
+└── strategies/                         # 价值 / 趋势 / 成长 + 选股器
+        ↓
+src/data/                               # 数据层（DuckDB 主路径，AKShare 补缺）
+├── unified_data_source.py              # 统一入口（get_data_source 单例）
+├── warehouse/                          # DuckDB 客户端 / schema / upsert
+├── collectors/                         # AKShare / 腾讯 K 线 / BaoStock + 文件缓存
+├── pipelines/                          # bootstrap / daily_update
+└── processors/                         # 清洗与转换
+
+src/llm/                                # LLM 层：只有 OpenAI 兼容实现
+src/application/                        # 应用编排：LLMStockAnalyzer / LLMReportGenerator / AnalysisPipeline
+src/memory/                             # 经验记忆（BM25 检索）+ 反思
+src/report/  src/agent/  src/analysis/llm/  # 已于 v2.4.0 删除，勿再引入
 ```
 
-## 关键设计决策
+## 二、对话层：工具分发
 
-### 1. 双路径分析模式
+`src/conversation/agent.py` 先按规则匹配意图，匹配不到才让 LLM 分类；命中后调用对应工具。
 
-| 路径 | 模块 | 适用场景 | 耗时 |
-|------|------|----------|------|
-| v1 轻量 | `src/conversation/` + `src/application/LLMStockAnalyzer` | 快速问答、单股分析 | ~5s |
-| v2 深度 | `src/agents/` + `src/orchestrator/` | 投资决策、多维度辩论 | ~30-60s |
+| 工具 | 入口 | 走哪条链路 |
+|---|---|---|
+| `AnalyzeStockTool` | `analyze_tool.py` | 标准分析：`application.LLMStockAnalyzer`（单模型，快） |
+| `MultiAgentAnalyzeTool` | `multi_agent_analyze_tool.py` | 深度分析：`orchestrator.AnalysisWorkflow`（5 阶段） |
+| `ScreenStocksTool` | `screen_tool.py` | `analysis.strategies` 选股器 |
+| `CompareStocksTool` | `compare_tool.py` | 多标的并行标准分析 + 对比 |
+| `MarketOverviewTool` | `market_tool.py` | 指数行情 + 资金面概览 |
+| `WebSearchTool` | `search_tool.py` | Tavily 联网搜索 |
+| `PortfolioTool` | `portfolio_tool.py` | `analysis.position.PositionAnalyzer` 持仓复盘 |
+| `StockInfoTool` | `info_tool.py` | 基础信息 / 行情快照 |
 
-### 2. 类型安全
+## 三、深度分析：5 阶段
 
-- `src/types.py` 定义了 `DataSourceProtocol`（数据源接口契约）
-- 分析结果使用 `TypedDict`（`StockAnalysisResult`, `ScoreResult` 等）
-- 上层代码应依赖 Protocol 而非具体实现
+`src/orchestrator/workflow.py: run()` 串行执行，任一阶段抛异常则中断并写 `state["error"]`：
 
-### 3. 错误处理策略
+1. **分析师团队**（`_run_analysts`）— 技术 / 基本面 / 新闻 / 情绪四路并行，各自产出 `AgentResult`，确定性数值放进 `metadata["facts"]`。
+2. **研究员辩论**（`_run_debate`）— 多头 vs 空头多轮，研究经理出 `investment_plan`。
+3. **交易员** — 结合辩论结论给出交易计划。
+4. **风险辩论**（`_run_risk_assessment`）— 激进 / 保守 / 中性三方 + 风险经理；进入前先算量化风险指标（波动率、最大回撤）。
+5. **投资组合经理** — 产出最终评级 `state["final_rating"]`、动作 `final_action`、置信度 `confidence`。
 
-- 核心分析层：`@safe_execute` 装饰器，单维度失败不影响整体
-- 数据获取：`@retry` + `CircuitBreaker`
-- LLM调用：try/except + 优雅降级文本
+## 四、数值契约（facts）：数字不经过 LLM
 
-### 4. 评分权重可配置
+这是本项目最重要的一条约定，起因是模型会把 MACD 读反、凭空算出 VWAP、用 ROE 反推 EPS。
 
-```python
-# 默认权重
-DEFAULT_SCORE_WEIGHTS = {
-    "technical_score": 0.35,
-    "fundamental_score": 0.25,
-    "pattern_score": 0.20,
-    "volume_price_score": 0.20,
-}
-
-# 自定义
-analyzer = StockAnalyzer(score_weights={
-    "technical_score": 0.50,
-    "fundamental_score": 0.20,
-    "pattern_score": 0.15,
-    "volume_price_score": 0.15,
-})
+```
+分析师算数 → AgentResult.metadata["facts"]
+          → 编排层原样写入 state["technical_report"]["facts"]（不重算、不改写）
+          → reports.format_analyst_reports() 用 _LABELS 渲染成「确定性指标快照」
+          → 注入所有下游 agent 的 prompt + 最终报告
 ```
 
-## 迁移指南
+- 所有被下游引用的指标数值必须走 `src/agents/utils/facts.py`：`extract_technical_facts` /
+  `extract_flow_facts` / `extract_fundamental_facts` / `extract_news_facts`，由 `merge_facts` 合并。
+- 缺数据一律渲染 `数据不足`，不允许出现 `nan` / `None`；`analyst_tools.to_float` 是唯一转换入口。
+- 新增 agent 或指标时**扩展 `facts.py` 与 `_LABELS`**，不要在手写 prompt 里拼数字。
 
-| 旧导入 | 新导入 | 状态 |
-|--------|--------|------|
-| `from src.analysis.llm import LLMStockAnalyzer` | `from src.application import LLMStockAnalyzer` | 旧路径可用但废弃 |
-| `from src.analysis.llm import AnalysisContext` | `from src.analysis.context import AnalysisContext` | 旧路径可用但废弃 |
-| `from src.agent import StockAnalysisAgent` | `from src.conversation import StockAnalysisAgent` | 旧路径可用但废弃 |
+## 五、事件区块：新闻/风险的单一通道
+
+事件、风险点、催化剂不再写进分析师正文，统一走 `reports.events_block(state)`：
+
+```
+news_events.collect_evidence(multi_data)   # 从新闻/公告/研报里取原文证据
+        ↓
+news_events.attach_evidence(key_events)    # 给模型给出的事件回填标题/日期/来源
+        ↓                          # 匹配用「最长公共片段 ≥ 6 字」，改写标题也能溯源
+reports.events_block()                     # 渲染成区块，标注哪些事件未匹配到原文
+        ↓
+注入 9 个下游 agent prompt + 最终报告
+```
+
+`facts.extract_news_facts` 负责新闻侧的确定性数字（条数、日期区间、公告/研报评级分布）。
+
+## 六、数据层
+
+- **主路径是 DuckDB 本地仓**（`data/warehouse/stock.duckdb`），AKShare 只补缺失的实时/资金面。
+- 入口固定 `from src.data import get_data_source`，返回 `UnifiedDataSource` 单例。
+- 采集器带**文件缓存**（`data/cache/akshare/*.parquet`，默认 TTL 4 小时）：
+  读缓存时按 mtime 判过期，过期即 `unlink`；`scripts/daily_update.py` 启动时再按 TTL 全量清扫一次。
+  历史教训：只判过期不删除，4 个月累积了 219,406 个文件 / 1.8G。
+- 运维脚本：`init_warehouse.py`（全量建仓）、`daily_update.py`（每日增量）、
+  `backfill_financials.py` / `backfill_industry.py` / `backfill_valuation.py`（回补）、
+  `pull_valuation.py`（单日 PE/PB 快照，每日更新不含估值，这个脚本是唯一写入方）。
+
+## 七、LLM 层
+
+- 只有 **OpenAI 兼容**一种实现（`OpenAIClient`），DeepSeek / 千问 / Kimi / MiniMax 都靠改 `base_url` 接入。
+  `create_llm_client(provider="claude"|"qwen")` 会直接抛 `ValueError`。
+- **双层模型** `create_llm_pair()` 读 `config/config.yaml` 的 `llm.quick` / `llm.deep`：
+  - quick：分析师、辩论者、交易员、风控（高频，关思考求速度）
+  - deep：研究经理、投资组合经理（关键决策，开思考求稳）
+- DeepSeek 的思考模式**默认开启**，quick 层必须显式写 `thinking: false` 才会真正下发 disabled。
+  思考模式下 `temperature` 不生效，`max_tokens` 由思维链与正文共用。
+- 新闻检索走独立的 DeepSeek Search API（`src/agents/utils/news_sources.py`），与对话模型分开配置。
+
+## 八、验收与测试
+
+```bash
+# 六个验收脚本必须串行、逐个跑（共用 DuckDB 单进程锁，并行会假失败）
+for s in verify_units verify_contracts verify_trend verify_data verify_offline verify_review_fixes; do
+  <conda-env>/bin/python scripts/$s.py
+done
+
+# pytest 配置在 pyproject.toml（--basetemp 不能省；live 标记默认跳过）
+<conda-env>/bin/python -m pytest
+<conda-env>/bin/python -m pytest -m live   # 实盘测试，需要真实 LLM
+```
+
+`tests/test_project_layout.py` 是布局守卫：已删除的模块不得复活、`src/` 不得 import 已移除的依赖。
+
+## 九、写代码前需要知道的约定
+
+- 用 `<conda-env>/bin/python`，系统默认 python 没有 pandas。
+- prompt 里不要出现英文枚举（`up` / `down` / `above` / `inflow`），中英混排会被模型重述错。
+- 改 prompt 或渲染逻辑后必须真跑一次（`python interact.py` → 深度分析），只有真跑才看得见
+  「同一篇文章被拆成两条事件」「数字被改写」这类问题。

@@ -26,7 +26,7 @@
 
 | 智能体 | 角色 | 职责 |
 |--------|------|------|
-| **分析师团队** | 4个专业分析师 | 技术面、基本面、新闻面、资金面并行分析 |
+| **分析师团队** | 4个专业分析师 | 技术面、基本面、新闻面、情绪面并行分析 |
 | **研究员团队** | 多空辩论 | Bull研究员 vs Bear研究员，多角度验证 |
 | **交易员** | 交易决策 | 制定具体交易计划、止损止盈位 |
 | **风险团队** | 风险评估 | 激进/保守/中性三方辩论，量化风险 |
@@ -183,22 +183,22 @@ stock_analysis/
 ├── config/
 │   └── config.yaml             # 系统配置
 ├── data/                       # 数据目录（gitignore）
-│   ├── raw/                    # CSMAR 原始数据
-│   ├── processed/              # 处理后数据
-│   ├── merged/                 # 合并数据
-│   └── stock.duckdb            # DuckDB 本地仓库
+│   ├── warehouse/stock.duckdb  # DuckDB 本地仓库（主路径）
+│   ├── cache/akshare/          # 采集器文件缓存（TTL 4h，过期即删）
+│   └── memory/                 # 运行时记忆（辩论/风控经验）
 ├── src/
 │   ├── conversation/           # 对话层（意图识别 + 工具分发）
-│   │   ├── agent.py            # LLM-first 意图解析
+│   │   ├── agent.py            # 规则优先 + LLM 兜底意图解析
 │   │   ├── context.py          # 上下文管理
-│   │   ├── tools/              # 工具集
+│   │   ├── tools/              # 8 个工具
 │   │   │   ├── analyze_tool.py       # 标准分析
 │   │   │   ├── multi_agent_analyze_tool.py  # 多智能体深度分析
 │   │   │   ├── screen_tool.py        # 选股筛选
 │   │   │   ├── compare_tool.py       # 股票对比
 │   │   │   ├── market_tool.py        # 市场概览
 │   │   │   ├── search_tool.py        # 联网搜索（Tavily）
-│   │   │   └── portfolio_tool.py     # 组合分析
+│   │   │   ├── portfolio_tool.py     # 持仓复盘
+│   │   │   └── info_tool.py          # 股票信息
 │   │   └── utils/
 │   │       └── stock_resolver.py     # 三级股票名称解析
 │   ├── agents/                 # 多智能体模块
@@ -207,31 +207,38 @@ stock_analysis/
 │   │   ├── trader/             # 交易员
 │   │   ├── risk/               # 风险团队（三方辩论）
 │   │   ├── portfolio/          # 投资组合经理
-│   │   └── utils/              # 共享工具库
+│   │   └── utils/              # facts 契约 / 报告渲染 / 事件区块
 │   ├── orchestrator/           # 工作流编排
 │   │   ├── workflow.py         # 5阶段分析流程
 │   │   ├── states.py           # 状态定义
 │   │   └── streaming.py        # 流式输出
-│   ├── analysis/               # 量化分析引擎
+│   ├── analysis/               # 量化分析引擎（不依赖 LLM）
 │   │   ├── stock.py            # 技术分析核心
 │   │   ├── indicators.py       # 技术指标计算
 │   │   ├── patterns.py         # K线形态识别
 │   │   ├── volume_price.py     # 量价分析
 │   │   ├── position.py         # 持仓风险分析
 │   │   └── strategies/         # 选股策略（价值/趋势/成长）
+│   ├── application/            # 应用编排（标准分析 / 报告 / 选股管道）
 │   ├── data/                   # 数据层
-│   │   ├── unified_data_source.py  # 统一数据源（三级降级）
+│   │   ├── unified_data_source.py  # 统一数据源（DuckDB 优先，AKShare 补缺）
 │   │   ├── warehouse/          # DuckDB 仓库管理
 │   │   ├── adapter/            # 数据适配器
 │   │   ├── collectors/         # 采集器（AKShare/Tencent/BaoStock）
 │   │   └── pipelines/          # ETL管道（bootstrap/每日更新）
-│   ├── llm/                    # LLM客户端（OpenAI/Claude/Qwen）
+│   ├── llm/                    # LLM 客户端（OpenAI 兼容单实现）
 │   ├── memory/                 # 经验记忆 + 反思学习
 │   └── utils/                  # 通用工具（日志/缓存/错误处理）
-└── scripts/                    # 工具脚本
+└── scripts/                    # 12 个脚本
+    ├── verify_*.py             # 6 个验收脚本（units/contracts/trend/data/offline/review_fixes）
     ├── daily_update.py         # 每日增量更新
-    └── pull_valuation.py       # PE/PB估值批量拉取
+    ├── init_warehouse.py       # 全量建仓
+    ├── pull_valuation.py       # 单日 PE/PB 快照
+    └── backfill_*.py           # 财务/行业/估值历史回补
 ```
+
+架构细节（深度分析 5 阶段、facts 数值契约、事件区块、数据与 LLM 层）见
+[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)。历史方案在 `docs/archive/`，仅供参考，不要按此实施。
 
 ---
 
@@ -241,18 +248,17 @@ stock_analysis/
 
 | 数据源 | 类型 | 内容 | 特点 |
 |--------|------|------|------|
-| **DuckDB** | 本地仓库 | 日K、股票信息、PE/PB估值 | 离线高速查询，优先使用 |
-| **AKShare** | 网络数据 | 资金流向、北向持股、实时估值 | 动态更新，DuckDB无数据时降级 |
-| **CSMAR** | 遗留数据 | 历史日K（parquet） | 兜底数据源 |
+| **DuckDB** | 本地仓库 | 日K、股票信息、PE/PB估值 | 离线高速查询，主路径 |
+| **AKShare** | 网络数据 | 资金流向、北向持股、实时估值、公告研报 | 动态更新，DuckDB 无数据时补缺 |
 | **Tencent** | 网络数据 | K线、估值批量拉取 | 每日更新管道使用 |
+| **DeepSeek Search** | 网络数据 | 新闻与行业动态 | 新闻分析师专用，独立于对话模型 |
 
 ### 数据架构
 
 ```
 数据请求 → UnifiedDataSource（统一调度）
-              ├─ DuckDB 本地仓库（优先）
-              ├─ AKShare 网络（降级）
-              └─ CSMAR parquet（兜底）
+              ├─ DuckDB 本地仓库（主路径）
+              └─ AKShare 网络（补缺）
 ```
 
 ### 数据覆盖
@@ -466,6 +472,23 @@ workflow:
 ---
 
 ## 更新日志
+
+### v2.4.0 (2026-11-27) 项目瘦身与规范化
+
+**删除**
+- 两份死代码：`src/agent/`（3,836 行，与 `src/conversation/` 已分叉）与 `src/analysis/llm/`（1,913 行）
+- v1 报告链：`src/report/`、`src/analysis/market.py`、`StockAnalyzer.generate_report`
+- 零引用模块：`src/agents/types.py`、`src/utils/helpers.py`、`src/data/storage/`、`ResultFormatter`
+- 未使用的 LLM 客户端：`ClaudeClient`、`QwenClient` 与旧对话引擎 `StockChatEngine`
+- `scripts/` 下 20 个一次性脚本（`scripts/` 从 32 个收敛到 12 个）
+- `requirements.txt` 中 13 个零引用依赖
+
+**修复**
+- 文件缓存过期后既不复用也不删除，4 个月累积 219,406 个文件 / 1.8G；现在读时即删，每日更新启动再清扫一次
+
+**规范化**
+- `pyproject.toml` 统一 pytest 配置（`--basetemp`、`live` 标记），新增 `tests/test_project_layout.py` 布局守卫
+- 文档收敛：`docs/ARCHITECTURE.md` 按当前实现重写，12 份过期文档移入 `docs/archive/`
 
 ### v2.3.0 (2026-08-14)
 

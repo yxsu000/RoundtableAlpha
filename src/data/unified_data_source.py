@@ -1,7 +1,7 @@
 """
 统一数据源管理器
 
-三级降级策略：DuckDB 本地数仓 → AKShare 网络 → Legacy CSMAR（默认关闭）
+两级降级策略：DuckDB 本地数仓（主路径）→ AKShare 网络（补缺）
 提供统一的数据访问接口，上层代码只需依赖此入口。
 """
 
@@ -31,7 +31,6 @@ class UnifiedDataSource:
     def __init__(
         self,
         db_path: str = "./data/warehouse/stock.duckdb",
-        enable_legacy_csmar: bool = False,
     ):
         # DuckDB 主路径
         self.duckdb = DuckDBWarehouseAdapter(db_path)
@@ -44,9 +43,6 @@ class UnifiedDataSource:
             request_interval=(0.5, 1.5),
         )
 
-        # CSMAR（默认关闭）
-        self.csmar = None
-
         # 内存缓存
         self._cache: Dict[str, Tuple[float, Any]] = {}
 
@@ -54,7 +50,6 @@ class UnifiedDataSource:
         self._stats = {
             "duckdb_hits": 0,
             "akshare_hits": 0,
-            "csmar_hits": 0,
             "cache_hits": 0,
             "misses": 0,
         }
@@ -376,7 +371,6 @@ class UnifiedDataSource:
         return {
             "duckdb_available": self.duckdb_available,
             "akshare_available": True,
-            "csmar_available": self.csmar is not None,
             "cache_size": len(self._cache),
             "stats": self._stats.copy(),
         }

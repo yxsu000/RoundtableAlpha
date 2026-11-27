@@ -15,7 +15,7 @@ A股智能股票分析系统
     src/utils/          - 工具（日志、缓存、错误处理）
 """
 
-__version__ = "2.3.0"
+__version__ = "2.4.0"
 __author__ = "Stock Analysis Team"
 
 # 数据层

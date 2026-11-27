@@ -117,6 +117,53 @@ class ScriptedLLM:
         return None
 
 
+class FakeChatAgent:
+    """假 Agent：不解析意图、不落盘，只按脚本返回一次对话结果
+
+    供 Web 服务层与 HTTP 层测试共用（所以不依赖 pytest fixture）：
+    - ``calls`` 记录收到的每条消息；
+    - ``gate`` 用于把一次对话挂在后台，模拟"正在分析"；
+    - ``error`` 让对话以异常结束，模拟 LLM 鉴权失败等。
+    """
+
+    llm = object()
+    deep_llm = None
+
+    def __init__(self):
+        self.calls = []
+        self.reset_count = 0
+        self.error = None
+        self.gate = None
+
+    # 真正的导入放在方法里：fakes 被大量轻量单测引用，
+    # 在模块级拉 src.conversation.agent 会顺带加载配置与 LLM 客户端。
+    def chat_with_trace(self, text, event_sink=None):
+        from src.conversation.agent import ChatOutcome
+        from src.conversation.tools.base import ToolResult
+
+        self.calls.append(text)
+        if event_sink is not None:
+            event_sink({
+                "stage": "intent",
+                "status": "completed",
+                "data": {"intent": "analyze_stock", "tool": "get_market_overview"},
+                "message": "",
+                "timestamp": 1.0,
+            })
+        if self.gate is not None:
+            self.gate.wait(5)
+        if self.error is not None:
+            raise self.error
+        return ChatOutcome(
+            text=f"回复 {text}",
+            tool="get_market_overview",
+            result=ToolResult(success=True, data={"x": 1}, display_text=f"回复 {text}"),
+        )
+
+    def reset(self):
+        self.reset_count += 1
+
+
 class CapturingLLM:
     """记录每次 user_message 的假 LLM；结构化输出一律返回 None（走 fallback）"""
 

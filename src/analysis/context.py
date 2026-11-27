@@ -338,9 +338,9 @@ class AnalysisContext:
 
         return "\n".join(lines)
 
-    def to_json(self) -> str:
-        """转换为JSON字符串"""
-        return json.dumps({
+    def to_dict(self) -> Dict[str, Any]:
+        """转换为可再序列化的字典（值保持原始形态，不做格式化）"""
+        return {
             "code": self.code,
             "name": self.name,
             "analysis_date": self.analysis_date,
@@ -351,7 +351,11 @@ class AnalysisContext:
             "fundamental": self.fundamental,
             "scores": self.scores,
             "market_context": self.market_context,
-        }, ensure_ascii=False, indent=2, default=str)
+        }
+
+    def to_json(self) -> str:
+        """转换为JSON字符串"""
+        return json.dumps(self.to_dict(), ensure_ascii=False, indent=2, default=str)
 
     # 辅助方法
     def _safe_format(self, value, suffix="", multiplier=1) -> str:

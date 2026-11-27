@@ -6,7 +6,7 @@ LLM 的自由文本只负责解读，数字不进它的输出契约。
 """
 
 import re
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from src.agents.utils.analyst_tools import to_float
 
@@ -287,16 +287,40 @@ def _format(value: Any, fmt: str) -> str:
     return f"{number:.2f}"
 
 
+def _raw(value: Any, fmt: str) -> Optional[float]:
+    """数值型的原始值（供界面画图 / 排序）；文本、日期型没有数值语义，返回 None"""
+    if fmt in ("str", "date"):
+        return None
+    return to_float(value)
+
+
+def fact_rows(facts: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """把 facts 拆成表格行；`value` 与 :func:`render_facts` 的单元格逐字相同
+
+    只输出 `_LABELS` 里存在的键，顺序同 `_LABELS`。界面的指标表直接遍历这里，
+    避免前端另写一套格式化逻辑而与 CLI 报告出现数值差异。
+    """
+    rows: List[Dict[str, Any]] = []
+    for key, (label, fmt) in _LABELS.items():
+        if key not in facts:
+            continue
+        value = _format(facts[key], fmt)
+        rows.append({
+            "key": key,
+            "label": label,
+            "value": value,
+            "raw": _raw(facts[key], fmt),
+            "missing": value == NA,
+        })
+    return rows
+
+
 def render_facts(facts: Dict[str, Any]) -> str:
     """渲染成 Markdown 表；没有可渲染的键时返回空串"""
     if not facts:
         return ""
 
-    rows = [
-        f"| {label} | {_format(facts[key], fmt)} |"
-        for key, (label, fmt) in _LABELS.items()
-        if key in facts
-    ]
+    rows = [f"| {row['label']} | {row['value']} |" for row in fact_rows(facts)]
     if not rows:
         return ""
     return "\n".join(["| 指标 | 数值 |", "|------|-----:|"] + rows)

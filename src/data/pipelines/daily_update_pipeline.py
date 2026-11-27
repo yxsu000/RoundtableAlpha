@@ -77,6 +77,41 @@ class DailyUpdatePipeline:
         self._db_lock = threading.Lock()
         self._write_buffer: List[pd.DataFrame] = []
 
+    def _update_indexes(self, trade_date: str) -> int:
+        """更新主要指数日线。
+
+        此前只有 bootstrap 会写 fact_index_daily，每日更新完全不管，
+        导致指数落后个股几个月（大盘概览、持仓超额收益都跟着失真）。
+        upsert 按 (code, date) 幂等，所以只补最近 5 天足够。
+        """
+        from src.data.pipelines.bootstrap_pipeline import MAJOR_INDEXES
+
+        end = trade_date
+        start = (datetime.strptime(end, "%Y-%m-%d") - timedelta(days=5)).strftime("%Y-%m-%d")
+        # 必须裁剪到表结构：upsert 按 df 全部列拼 INSERT，多带的列会整批失败
+        cols = ["code", "date", "open", "high", "low", "close",
+                "volume", "amount", "pct_change"]
+
+        done = 0
+        for idx_code, idx_name in MAJOR_INDEXES:
+            try:
+                df = self.collector.get_index_daily(idx_code, start, end)
+                if df.empty:
+                    logger.warning(f"指数无数据: {idx_name} ({idx_code})")
+                    continue
+                df["code"] = idx_code
+                df = self.transformer.dataframe_to_duckdb_types(df)
+                for col in cols:
+                    if col not in df.columns:
+                        df[col] = None
+                with self._db_lock:
+                    upsert_dataframe(self.client, "fact_index_daily", df[cols])
+                done += 1
+                logger.info(f"指数更新: {idx_name} ({idx_code}) {len(df)} 条")
+            except Exception as e:
+                logger.warning(f"指数更新失败 {idx_name} ({idx_code}): {e}")
+        return done
+
     def run(
         self,
         trade_date: Optional[str] = None,
@@ -247,6 +282,13 @@ class DailyUpdatePipeline:
             # 最终刷写
             with self._db_lock:
                 self._flush_buffer()
+
+            # 指数日线：独立失败不影响个股结果
+            try:
+                result["indexes"] = self._update_indexes(trade_date)
+            except Exception as e:
+                logger.warning(f"指数更新异常: {e}")
+                result["indexes"] = 0
 
             result["updated"] = updated
             result["skipped"] = skipped

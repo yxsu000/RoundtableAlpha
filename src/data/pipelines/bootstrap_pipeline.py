@@ -268,6 +268,10 @@ class BootstrapPipeline:
 
     def _backfill_indexes(self, start_date: str, end_date: str) -> int:
         """回填主要指数"""
+        # upsert 是按 df 的全部列拼 INSERT，采集器多带的列（如 turnover）
+        # 会让整批写入报 Binder Error，所以这里必须显式裁剪到表结构
+        index_cols = ["code", "date", "open", "high", "low", "close",
+                      "volume", "amount", "pct_change"]
         done = 0
         for idx_code, idx_name in MAJOR_INDEXES:
             try:
@@ -275,9 +279,10 @@ class BootstrapPipeline:
                 if not df.empty:
                     df["code"] = idx_code
                     df = self.transformer.dataframe_to_duckdb_types(df)
-                    for col in ["open", "high", "low", "close", "volume", "amount", "pct_change"]:
+                    for col in index_cols:
                         if col not in df.columns:
                             df[col] = None
+                    df = df[index_cols]
                     upsert_dataframe(self.client, "fact_index_daily", df)
                     done += 1
                     logger.info(f"  ✓ {idx_name} ({idx_code}): {len(df)} 条")

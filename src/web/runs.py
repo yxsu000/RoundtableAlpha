@@ -170,6 +170,31 @@ class RunManager:
         self._subscribers: Dict[str, List[queue.Queue]] = {}
         self._finished: Dict[str, threading.Event] = {}
         self._closed: set = set()
+        self._recover_orphaned()
+
+    def _recover_orphaned(self) -> None:
+        """把上次进程遗留的 queued/running 落成 failed。
+
+        没有这一步，重启后前端会把它们当成"仍在进行"：订阅只收到 snapshot 和心跳、
+        永不 done，输入框与新对话按钮一直禁用，只能手动删 `data/runs/*.json`。
+        """
+        if self._store is None:
+            return
+        for item in self._store.summaries():
+            if item.get("status") not in ("queued", "running"):
+                continue
+            run = self._store.load(item["id"])
+            if run is None:
+                continue
+            run.status = "failed"
+            run.error = "服务重启，运行中断（事件流已断，结果未保存）"
+            run.finished_at = run.finished_at or time.time()
+            try:
+                self._store.save(run)
+            except Exception:  # noqa: BLE001 - 启动阶段不能因单个坏文件起不来
+                logger.exception("标记中断 run 失败: %s", run.id)
+            else:
+                logger.warning("上次运行被中断，已标记失败: %s", run.id)
 
     # -- 提交与执行 ---------------------------------------------------
     def submit(self, request: Dict[str, Any], work: Work) -> Run:

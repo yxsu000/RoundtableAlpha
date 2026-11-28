@@ -142,18 +142,25 @@ class FakeChatAgent:
         from src.conversation.tools.base import ToolResult
 
         self.calls.append(text)
-        if event_sink is not None:
-            event_sink({
-                "stage": "intent",
-                "status": "completed",
-                "data": {"intent": "analyze_stock", "tool": "get_market_overview"},
-                "message": "",
-                "timestamp": 1.0,
-            })
+
+        def emit(stage, status, data=None, message=""):
+            if event_sink is not None:
+                event_sink({
+                    "stage": stage,
+                    "status": status,
+                    "data": data,
+                    "message": message,
+                    "timestamp": 1.0,
+                })
+
+        emit("intent", "completed", {"intent": "analyze_stock", "tool": "get_market_overview"})
+        emit("tool:get_market_overview", "started", message="大盘温度与涨跌分布")
         if self.gate is not None:
             self.gate.wait(5)
         if self.error is not None:
+            emit("tool:get_market_overview", "failed", message=str(self.error))
             raise self.error
+        emit("tool:get_market_overview", "completed", message="ok")
         return ChatOutcome(
             text=f"回复 {text}",
             tool="get_market_overview",

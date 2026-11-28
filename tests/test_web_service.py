@@ -33,19 +33,39 @@ def test_chat_rejects_blank_text(tmp_path):
 
 
 def test_kline_validates_and_returns_bars():
-    service = WebService(FakeChatAgent(), FakeAdapter())
+    adapter = FakeAdapter()
+    service = WebService(FakeChatAgent(), adapter)
     payload = service.kline("000001", bars=50)
+    daily = adapter.get_stock_daily("000001")
     assert len(payload["bars"]) == 50 and payload["name"] == "测试股份"
-    assert payload["bars"][-1]["date"] >= payload["bars"][0]["date"]
+    # 必须是「末」50 根：最后一根就是最新交易日，且收盘价与源数据一致
+    assert payload["bars"][-1]["date"] == str(daily["date"].max().date())
+    assert payload["bars"][-1]["close"] == pytest.approx(float(daily["close"].iloc[-1]))
+    assert payload["bars"][0]["date"] == str(daily["date"].iloc[-50].date())
     with pytest.raises(ValueError):
         service.kline("abc")
 
 
 def test_health_and_llm_status(tmp_path):
     service = WebService(FakeChatAgent(), FakeAdapter(), runs=RunManager(RunStore(tmp_path / "runs")))
-    assert service.health()["llm"] == {"quick": True, "deep": False}
+    health = service.health()
+    assert health["llm"] == {"quick": True, "deep": False}
+    assert health["busy"] is False
+    assert health["data"]["latest_trading_date"] == str(FakeAdapter().get_stock_daily("000001")["date"].max().date())
+    assert health["data"]["stock_count"] is None      # FakeAdapter 没有 list_all_stocks，也没有统计
     service.set_llm_status(False, True)
     assert service.health()["llm"] == {"quick": False, "deep": True}
+
+
+def test_health_stock_count_falls_back_to_market_statistics():
+    """真实 adapter（UnifiedDataSource）没有 list_all_stocks，只有市场统计。"""
+
+    class StatsOnlyAdapter(FakeAdapter):
+        def get_market_statistics(self):
+            return {"total_count": 5202}
+
+    service = WebService(FakeChatAgent(), StatsOnlyAdapter())
+    assert service.health()["data"]["stock_count"] == 5202
 
 
 def test_reset_session_resets_agent(tmp_path):

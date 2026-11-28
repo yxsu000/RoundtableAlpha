@@ -79,11 +79,21 @@ def test_multi_agent_tool_forwards_events_without_rich_display(monkeypatch):
     from src.orchestrator.streaming import StageStatus
 
     cfg = WorkflowConfig(max_debate_rounds=1, max_risk_rounds=1, enable_memory=False, enable_reflection=False)
-    tool = MultiAgentAnalyzeTool(llm_client=ScriptedLLM("quick"), adapter=None, config=cfg)
+    tool = MultiAgentAnalyzeTool(llm_client=ScriptedLLM("quick"), adapter=FakeAdapter(), config=cfg)
     events = []
     result = tool.execute("000001", debate_rounds=1, risk_rounds=1, save_memory=False, event_sink=events.append)
-    assert result.success and events[0].stage == "workflow" and events[-1].status == StageStatus.COMPLETED
+    assert result.success
     rich.assert_not_called()
+
+    # 只断言首尾会漏掉「中间阶段全丢」的回归（变异测试验证过），这里锁住五个阶段
+    stages = [event.stage for event in events]
+    assert stages[0] == "workflow" and events[-1].status == StageStatus.COMPLETED
+    for required in ("workflow", "analysts", "analyst_technical_report", "debate", "debate_bull",
+                     "debate_bear", "trader", "risk", "risk_aggressive", "final"):
+        assert required in stages, f"缺少阶段事件: {required}"
+    completed = {event.stage for event in events if event.status == StageStatus.COMPLETED}
+    for required in ("analysts", "debate", "trader", "risk", "final"):
+        assert required in completed, f"阶段未收到完成事件: {required}"
 
 
 class StreamingEchoTool(EchoTool):

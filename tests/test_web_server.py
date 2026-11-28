@@ -121,8 +121,16 @@ def test_chat_then_events_stream_and_run_detail(server):
     frames = _read_stream(hp, f"/api/runs/{run['id']}/events")
     assert frames[0][0] == "snapshot" and frames[-1] == ("done", {"status": "completed"})
 
+    # 拼回完整事件流：snapshot 里的事件 + 后续增量，必须覆盖工具起止且 seq 连续
+    collected = list(frames[0][1]["events"])
+    collected += [payload for kind, payload in frames if kind == "event"]
+    stages = [item["stage"] for item in collected]
+    assert "intent" in stages and "tool:get_market_overview" in stages
+    assert [item["seq"] for item in collected] == list(range(len(collected)))
+
     status, detail = _request(hp, "GET", f"/api/runs/{run['id']}")
     assert detail["result"]["text"] == "回复 分析 000001"
+    assert [item["seq"] for item in detail["events"]] == list(range(len(detail["events"])))
 
 
 def test_second_chat_while_busy_returns_409(server):

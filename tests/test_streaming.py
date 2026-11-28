@@ -306,9 +306,13 @@ class TestStreamingRunAlignment:
         state = {"stock_code": "000001"}
         wf._attach_risk_metrics(state)
         metrics = state["quantitative_risk_metrics"]
-        assert metrics["data_days"] > 20
-        assert metrics["volatility"] > 0
-        assert -1 < metrics["max_drawdown"] <= 0
+        # FakeAdapter 固定 300 根日线，指标窗口是 299 个收益；数值写死一小段容差，
+        # 防止实现退化成"返回 0 也算通过"。
+        assert metrics["data_days"] == 299
+        assert 0.05 < metrics["volatility"] < 0.06
+        assert -0.02 < metrics["max_drawdown"] < 0
+        assert metrics["sharpe_ratio"] > 1
+        assert metrics["atr"] > 0
 
     def test_iter_debate_done_payload_equals_run_debate(self):
         from src.orchestrator.workflow import AnalysisWorkflow

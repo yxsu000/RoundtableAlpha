@@ -16,6 +16,42 @@ from src.utils.logger import get_logger
 logger = get_logger(__name__)
 
 
+def _num(cell: Any) -> float:
+    """SQL NULL（pandas 读成 NaN）归 0；注意 bool(nan) 是 True，不能只判真假。"""
+    return 0.0 if cell is None or pd.isna(cell) else float(cell)
+
+
+def _int(cell: Any) -> int:
+    return 0 if cell is None or pd.isna(cell) else int(cell)
+
+
+def _stats_from_frame(df: pd.DataFrame, target_date: Any) -> Dict[str, Any]:
+    """把聚合查询的一行转成市场统计；零行聚合（COUNT=0）视为没有数据。
+
+    DuckDB 在「当天没有行情」时仍返回一行：COUNT(*)=0、SUM(...)=NULL。
+    这不是空 DataFrame，必须靠 total_count 判断，否则 SUM 的 NaN 会流到 int()。
+    """
+    if df is None or df.empty:
+        return {}
+    row = df.iloc[0]
+    total = _int(row["total_count"])
+    if total == 0:
+        return {}
+    up, down = _int(row["up_count"]), _int(row["down_count"])
+    return {
+        "total_count": total,
+        "up_count": up,
+        "down_count": down,
+        "flat_count": _int(row["flat_count"]),
+        "limit_up": _int(row["limit_up"]),
+        "limit_down": _int(row["limit_down"]),
+        "advance_decline_ratio": round(up / max(down, 1), 2),
+        "avg_pct_change": round(_num(row["avg_pct_change"]), 2),
+        "total_amount": _num(row["total_amount"]),
+        "date": str(target_date),
+    }
+
+
 class DuckDBWarehouseAdapter:
     """DuckDB 数仓读取适配器"""
 
@@ -329,26 +365,7 @@ class DuckDBWarehouseAdapter:
             [str(target_date)],
         )
 
-        if df.empty:
-            return {}
-
-        row = df.iloc[0]
-        total = int(row["total_count"]) if row["total_count"] else 0
-        up = int(row["up_count"]) if row["up_count"] else 0
-        down = int(row["down_count"]) if row["down_count"] else 0
-
-        return {
-            "total_count": total,
-            "up_count": up,
-            "down_count": down,
-            "flat_count": int(row["flat_count"]) if row["flat_count"] else 0,
-            "limit_up": int(row["limit_up"]) if row["limit_up"] else 0,
-            "limit_down": int(row["limit_down"]) if row["limit_down"] else 0,
-            "advance_decline_ratio": round(up / max(down, 1), 2),
-            "avg_pct_change": round(float(row["avg_pct_change"]), 2) if row["avg_pct_change"] else 0,
-            "total_amount": float(row["total_amount"]) if row["total_amount"] else 0,
-            "date": str(target_date),
-        }
+        return _stats_from_frame(df, target_date)
 
     def get_date_range(self) -> Tuple[Optional[date], Optional[date]]:
         """获取数据日期范围"""

@@ -109,9 +109,27 @@ button, input, textarea { font: inherit; color: inherit; }
 .num { font-variant-numeric: tabular-nums; }
 
 /* ── 骨架：AI 工作台三区 ── */
-.app { display: grid; grid-template-columns: 232px minmax(0, 1.08fr) minmax(0, 1fr); height: 100vh; overflow: hidden; }
+.app { display: grid; grid-template-columns: 232px minmax(0, 1.08fr) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr); height: 100vh; overflow: hidden; }
 .conv, .ws { min-height: 0; }
 .conv-scroll, .ws-body { min-height: 0; }
+
+/* 三个滚动区都给出常驻的细滚动条：macOS 默认 overlay 滚动条不滚就不显示，
+   用户会以为内容不可滚。自定义后常驻（Chrome/Safari），Firefox 走 thin。 */
+.side-section::-webkit-scrollbar, .conv-scroll::-webkit-scrollbar, .ws-body::-webkit-scrollbar {
+  width: 10px; height: 10px;
+}
+.side-section::-webkit-scrollbar-track, .conv-scroll::-webkit-scrollbar-track,
+.ws-body::-webkit-scrollbar-track { background: var(--muted); border-radius: 999px; }
+.side-section::-webkit-scrollbar-thumb, .conv-scroll::-webkit-scrollbar-thumb,
+.ws-body::-webkit-scrollbar-thumb {
+  background: #b6bcc6; border-radius: 999px; border: 2px solid transparent; background-clip: content-box;
+}
+.side-section::-webkit-scrollbar-thumb:hover, .conv-scroll::-webkit-scrollbar-thumb:hover,
+.ws-body::-webkit-scrollbar-thumb:hover { background: #8a93a3; background-clip: content-box; }
+html[data-theme="dark"] .side-section::-webkit-scrollbar-thumb,
+html[data-theme="dark"] .conv-scroll::-webkit-scrollbar-thumb,
+html[data-theme="dark"] .ws-body::-webkit-scrollbar-thumb { background: #4a5261; background-clip: content-box; }
 
 /* 侧栏 */
 .sidebar { display: flex; flex-direction: column; background: var(--sidebar); border-right: 1px solid var(--sidebar-border); min-width: 0; }
@@ -366,4 +384,22 @@ table.data-table { width: 100%; border-collapse: collapse; font-size: 13px; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
+}
+
+/* 常驻滚动条：必须放在 .ws-body / .conv-scroll 的 overflow:auto 之后，
+   否则同权重被覆盖，macOS 会退回 overlay 滚动条（不滚就不显示）。 */
+
+/* 常驻滚动条：必须放在 .ws-body / .conv-scroll 的 overflow:auto 之后，
+   否则同权重被覆盖，macOS 会退回 overlay 滚动条（不滚就不显示）。 */
+.ws-body, .conv-scroll { overflow-y: scroll; }
+
+/* Firefox 没有 ::-webkit-scrollbar，单独给它细条；Chrome 不能设 scrollbar-width，
+   否则会禁用上面的 ::-webkit-scrollbar 样式并退回 overlay。 */
+@supports (-moz-appearance: none) {
+  }
+
+/* Firefox 没有 ::-webkit-scrollbar，单独给它细条；Chrome 不能设 scrollbar-width，
+   否则会禁用上面的 ::-webkit-scrollbar 样式并退回 overlay。 */
+@supports (-moz-appearance: none) {
+  .side-section, .conv-scroll, .ws-body { scrollbar-width: thin; scrollbar-color: #b6bcc6 transparent; }
 }

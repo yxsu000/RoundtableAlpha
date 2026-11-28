@@ -142,3 +142,56 @@ def test_streaming_tool_with_broken_sink_still_returns_result():
     out = _agent(StreamingEchoTool()).chat_with_trace("分析 000001", event_sink=broken_sink)
     assert out.error is None and out.text == "报告 000001"
     assert out.result is not None and out.result.success
+
+
+def _deep_events():
+    from src.orchestrator.states import WorkflowConfig
+
+    cfg = WorkflowConfig(max_debate_rounds=1, max_risk_rounds=1,
+                         enable_memory=False, enable_reflection=False)
+    tool = MultiAgentAnalyzeTool(llm_client=ScriptedLLM("quick"), adapter=FakeAdapter(), config=cfg)
+    events = []
+    tool.execute("000001", debate_rounds=1, risk_rounds=1, save_memory=False, event_sink=events.append)
+    return events
+
+
+def test_every_substage_starts_before_it_completes():
+    """进度行要能看出"谁在跑"：每个子阶段都必须先发 STARTED 再发 COMPLETED。"""
+    from src.orchestrator.streaming import StageStatus
+
+    events = _deep_events()
+    seen = {}
+    for event in events:
+        seen.setdefault(event.stage, []).append(event.status)
+
+    subs = [stage for stage in seen if stage.startswith(("analyst_", "debate_", "risk_"))]
+    assert subs, "没有子阶段事件"
+    for stage in subs:
+        statuses = seen[stage]
+        assert StageStatus.STARTED in statuses, f"{stage} 没有 started 事件"
+        assert statuses.index(StageStatus.STARTED) < statuses.index(StageStatus.COMPLETED)
+
+    # 四个分析师的 STARTED 必须都在第一个 COMPLETED 之前（跑完才补发等于没发）
+    flat = [(event.stage, event.status) for event in events]
+    last_start = max(i for i, (stage, status) in enumerate(flat)
+                     if stage.startswith("analyst_") and status == StageStatus.STARTED)
+    first_done = min(i for i, (stage, status) in enumerate(flat)
+                     if stage.startswith("analyst_") and status == StageStatus.COMPLETED)
+    assert last_start < first_done
+
+
+def test_analyst_failure_emits_no_false_completion(monkeypatch):
+    """分析师抛错时只能有 workflow failed，不能出现假的子阶段 completed。"""
+    from src.orchestrator.states import WorkflowConfig
+    from src.orchestrator.streaming import StageStatus, StreamingWorkflow
+
+    cfg = WorkflowConfig(max_debate_rounds=1, max_risk_rounds=1,
+                         enable_memory=False, enable_reflection=False)
+    workflow = StreamingWorkflow(ScriptedLLM("quick"), config=cfg, adapter=FakeAdapter())
+    monkeypatch.setattr(workflow.analyst_team, "analyze",
+                        lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("analyst boom")))
+
+    stages = [(event.stage, event.status) for event in workflow.run_streaming("000001")]
+    assert ("workflow", StageStatus.FAILED) in stages
+    assert not [1 for stage, status in stages
+                if stage.startswith("analyst_") and status == StageStatus.COMPLETED]

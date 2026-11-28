@@ -25,6 +25,17 @@ from src.agents.risk import (
 )
 from src.agents.portfolio.portfolio_manager import PortfolioManager
 from src.memory import ExperienceMemory
+
+#: 分析师名（selected_analysts 里的短名）→ 报告键名（state 与事件 stage 用）
+_ANALYST_STAGE_MAP = {
+    "technical": "technical_report",
+    "fundamental": "fundamental_report",
+    "news": "news_report",
+    "sentiment": "sentiment_report",
+}
+
+#: 默认四个分析师，与 _run_analysts 的兜底一致
+_DEFAULT_ANALYSTS = ["technical", "fundamental", "news", "sentiment"]
 from src.memory.reflection import ReflectionSystem
 from src.orchestrator.states import (
     AnalysisState,
@@ -277,7 +288,7 @@ class AnalysisWorkflow:
             return existing_reports
 
         # 选择要执行的分析师
-        selected = self.config.selected_analysts or ["technical", "fundamental", "news", "sentiment"]
+        selected = self.config.selected_analysts or _DEFAULT_ANALYSTS
 
         # 并行执行分析师（注意 analyze 的第二个位置参数是 stock_name，
         # 之前把 selected 传在这里，导致分析师选择失效、stock_name 变成列表）
@@ -288,13 +299,8 @@ class AnalysisWorkflow:
             analysis_date=state.get("analysis_date"),
         )
 
-        # 转换结果格式
-        mapping = {
-            "technical": "technical_report",
-            "fundamental": "fundamental_report",
-            "news": "news_report",
-            "sentiment": "sentiment_report"
-        }
+        # 转换结果格式（键名映射与 streaming 的 started 事件共用一份）
+        mapping = _ANALYST_STAGE_MAP
 
         output = {}
         for key, result in results.items():

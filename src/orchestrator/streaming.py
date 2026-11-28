@@ -10,7 +10,11 @@ from typing import Dict, Any, Iterator, Optional, Callable
 from dataclasses import dataclass
 from enum import Enum
 
-from src.orchestrator.workflow import AnalysisWorkflow
+from src.orchestrator.workflow import (
+    _ANALYST_STAGE_MAP,
+    _DEFAULT_ANALYSTS,
+    AnalysisWorkflow,
+)
 from src.orchestrator.states import WorkflowConfig
 from src.utils.logger import get_logger
 
@@ -145,6 +149,14 @@ class StreamingWorkflow(AnalysisWorkflow):
                 status=StageStatus.STARTED,
                 message="分析师团队开始分析"
             )
+
+            selected = self.config.selected_analysts or _DEFAULT_ANALYSTS
+            for name in selected:
+                yield self._emit(
+                    stage=f"analyst_{_ANALYST_STAGE_MAP.get(name, name)}",
+                    status=StageStatus.STARTED,
+                    message=f"{name} 分析中"
+                )
 
             analyst_results = self._run_analysts(state)
 
@@ -317,6 +329,11 @@ class StreamingWorkflow(AnalysisWorkflow):
                     status=StageStatus.IN_PROGRESS,
                     message=f"第 {payload} 轮: {speaker}发言中..."
                 )
+                yield self._emit(
+                    stage=f"debate_{stance}",
+                    status=StageStatus.STARTED,
+                    message=f"{speaker}发言中"
+                )
             elif kind == "speech":
                 _, done_message = speaker_labels[stance]
                 yield self._emit(
@@ -353,6 +370,11 @@ class StreamingWorkflow(AnalysisWorkflow):
                     stage="risk",
                     status=StageStatus.IN_PROGRESS,
                     message=f"第 {payload} 轮: {speaker_labels[stance]}..."
+                )
+                yield self._emit(
+                    stage=f"risk_{stance}",
+                    status=StageStatus.STARTED,
+                    message=f"{speaker_labels[stance]}评估中"
                 )
             elif kind == "speech":
                 yield self._emit(

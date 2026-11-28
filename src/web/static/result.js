@@ -153,8 +153,8 @@
       caption("数字不经过模型。分析师正文或辩论里的数值若与此冲突，以本表为准。"));
   }
 
-  function klineCard(sub) {
-    return card("日K线", sub || "", '<div class="kline-slot" data-kline></div>');
+  function klineCard() {
+    return card("日K线", "", '<div class="kline-slot" data-kline></div>');
   }
 
   /* 概览里只放一段导语：跳过标题行，取第一个自然段；完整正文在「分析师」页 */
@@ -330,7 +330,7 @@
 
     var cells = [
       ["研究经理判断", decisionOf(debate.decision)],
-      ["风控评级", textOf(risk.rating)],
+      ["风控评级", decisionOf(risk.rating)],
       ["辩论轮数", debate.rounds === null || debate.rounds === undefined ? "" : String(debate.rounds)],
       ["分析日期", textOf(payload.analysis_date)]
     ];
@@ -500,7 +500,7 @@
       riskColumn("中性观点", risk.neutral) + "</div>";
 
     var judge = textOf(risk.judge_decision);
-    html += card("风险经理判断", textOf(risk.rating) || "",
+    html += card("风险经理判断", decisionOf(risk.rating),
       judge ? mdBlock(judge) : caption(NA));
     html += card("量化风险指标", "程序计算 · 近一年日线",
       riskMetricsTable(payload) + caption("指标由程序计算，缺失项显示「数据不足」。"));
@@ -573,7 +573,7 @@
   function renderStandard(workspace, payload) {
     var stock = payload.stock || {};
     var rating = SCORE_RATING[(payload.scores || {}).rating] || "";
-    var body = '<div class="grid2">' + scoreCard(payload) + klineCard("近 250 个交易日") + "</div>";
+    var body = '<div class="grid2">' + scoreCard(payload) + klineCard() + "</div>";
 
     var interpretation = textOf(payload.interpretation);
     var advice = textOf(payload.advice);

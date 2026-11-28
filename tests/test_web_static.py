@@ -188,3 +188,20 @@ def test_overview_stacks_decision_above_kline():
     html = out["html"]
     assert html.index("最终决策") < html.index("日K线")
     assert 'data-panel="overview"><div class="card card-pad"><h3>最终决策' in html
+
+
+def test_risk_rating_is_chinese_and_kline_caption_not_duplicated():
+    """风控评级不能把后端枚举直接印在界面上；K 线说明只留图内一处。"""
+    out = _render_result({**DEEP_PAYLOAD, "__bars": _bars()})
+    html = out["html"]
+    assert ">卖出<" in html
+    assert ">sell<" not in html
+    assert "日K线<small>近" not in html
+    assert html.count("近 250 个交易日") == 0
+    assert out["kline"].count("近 250 个交易日") == 1
+
+    # 缺数据：评级为空显示「数据不足」，K 线空数组有兜底，且不出现 None
+    sparse = {"kind": "deep", "stock": {"code": "000001"}, "risk": {}, "debate": {}}
+    empty_html = _render_result(sparse)["html"]
+    assert "数据不足" in empty_html and ">None<" not in empty_html
+    assert "K 线数据不足" in _render_result({**sparse, "__bars": []})["kline"]

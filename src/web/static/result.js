@@ -33,6 +33,17 @@
     return String(value).trim();
   }
 
+  /* 决策枚举只在后端内部使用，界面上必须说人话（hold -> 持有） */
+  var ACTION_LABELS = {
+    strong_buy: "强烈买入", buy: "买入", hold: "持有", sell: "卖出", strong_sell: "强烈卖出"
+  };
+
+  function decisionOf(value) {
+    var text = textOf(value);
+    if (!text) return "";
+    return ACTION_LABELS[text.toLowerCase()] || text;
+  }
+
   function md(source) {
     var text = textOf(source);
     if (!text) return "";
@@ -319,7 +330,7 @@
     html += "</div>";
 
     var cells = [
-      ["研究经理判断", textOf(debate.decision)],
+      ["研究经理判断", decisionOf(debate.decision)],
       ["风控评级", textOf(risk.rating)],
       ["辩论轮数", debate.rounds === null || debate.rounds === undefined ? "" : String(debate.rounds)],
       ["分析日期", textOf(payload.analysis_date)]
@@ -408,7 +419,7 @@
     var body = "";
     if (judge) body += '<h4 class="sub-head">研究经理判断</h4>' + mdBlock(judge);
     if (plan) body += '<h4 class="sub-head">投资方案</h4>' + mdBlock(plan);
-    return card("研究经理", textOf(debate.decision) || "", body);
+    return card("研究经理", decisionOf(debate.decision), body);
   }
 
   function debatePanel(payload) {

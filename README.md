@@ -97,9 +97,19 @@ python scripts/backfill_valuation.py --start 2024-01-01
 
 ### 4. 运行
 
+两种入口，都只在本机跑，共用同一套分析与数据：
+
 ```bash
-python interact.py
+python interact.py           # 命令行：一路滚屏，适合连续追问
+python serve.py              # Web 工作台：http://127.0.0.1:8765
+python serve.py --port 9000  # 换端口
 ```
+
+Web 端把一次分析拆成「左侧历史 / 中间对话流 / 右侧结果工作区」：
+对话流里能看五个阶段的进度（分析师 → 多空辩论 → 交易员 → 风控 → 终裁），
+结果区看评级、K 线、辩论原文、关键事件与确定性指标。**深度分析在后台跑，刷新页面不会重跑**，
+完成后在侧栏历史里还能打开。
+Web 与 CLI **不要同时开**：两者共用一个 DuckDB 文件锁，同时启动会报 `Could not set lock`。
 
 ---
 
@@ -179,11 +189,13 @@ python interact.py
 stock_analysis/
 ├── interact.py                 # 主入口（交互式命令行）
 ├── interact_simple.py          # 简化入口（单次查询）
+├── serve.py                    # Web 工作台入口（仅绑定 127.0.0.1）
 ├── .env                        # 环境配置（需创建）
 ├── config/
 │   └── config.yaml             # 系统配置
 ├── data/                       # 数据目录（gitignore）
 │   ├── warehouse/stock.duckdb  # DuckDB 本地仓库（主路径）
+│   ├── runs/                   # Web 每次运行的 JSON（事件与结果，gitignore）
 │   ├── cache/akshare/          # 采集器文件缓存（TTL 4h，过期即删）
 │   └── memory/                 # 运行时记忆（辩论/风控经验）
 ├── src/
@@ -228,6 +240,18 @@ stock_analysis/
 │   │   └── pipelines/          # ETL管道（bootstrap/每日更新）
 │   ├── llm/                    # LLM 客户端（OpenAI 兼容单实现）
 │   ├── memory/                 # 经验记忆 + 反思学习
+│   ├── web/                    # Web 层（标准库 http.server，零新依赖）
+│   │   ├── server.py           # 路由 / SSE / 静态文件（Host·Origin 双校验）
+│   │   ├── service.py          # 对话、K 线、健康状态的门面
+│   │   ├── runs.py             # 后台执行 + 事件缓存 + data/runs 落盘
+│   │   ├── serialize.py        # 工具输出 → 严格 JSON（NaN/Inf 归一成 null）
+│   │   └── static/             # 前端（零构建、零外链）
+│   │       ├── index.html      # 三栏骨架
+│   │       ├── app.js          # 对话流、五阶段、SSE 生命周期
+│   │       ├── result.js       # 结果工作区（评级/K线/辩论/事件/指标）
+│   │       ├── kline.js        # 手写 SVG K 线
+│   │       ├── md.js           # 转义优先的极简 Markdown
+│   │       └── styles.css      # shadcn token + 亮暗双主题
 │   └── utils/                  # 通用工具（日志/缓存/错误处理）
 └── scripts/                    # 12 个脚本
     ├── verify_*.py             # 6 个验收脚本（units/contracts/trend/data/offline/review_fixes）
@@ -557,4 +581,4 @@ workflow:
 
 ---
 
-**最后更新**: 2026-08-14
+**最后更新**: 2026-11-28

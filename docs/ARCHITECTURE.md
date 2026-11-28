@@ -1,12 +1,13 @@
 # 系统架构
 
-> 最后更新：2026-11-27（v2.4.0 瘦身后）
+> 最后更新：2026-11-28（v2.5.0 加入 Web 工作台）
 > 本文是架构正典。历史方案见 `docs/archive/`，不要按归档文档实施。
 
 ## 一、分层结构
 
 ```
 interact.py / interact_simple.py        # 入口：读 .env → create_llm_pair() → StockAnalysisAgent
+serve.py                                # Web 入口：同一套 Agent + RunManager + SSE
 └── src/conversation/                   # 对话层（唯一实现）
     ├── agent.py                        # 意图识别（规则优先，LLM 兜底）+ 工具分发 + 追问
     ├── context.py                      # 会话上下文
@@ -149,3 +150,38 @@ done
 - prompt 里不要出现英文枚举（`up` / `down` / `above` / `inflow`），中英混排会被模型重述错。
 - 改 prompt 或渲染逻辑后必须真跑一次（`python interact.py` → 深度分析），只有真跑才看得见
   「同一篇文章被拆成两条事件」「数字被改写」这类问题。
+
+## 十、Web 层（v2.5.0）
+
+单进程、只绑 `127.0.0.1`、单会话：全局一个 `StockAnalysisAgent`，同一时刻只允许一个 run。
+
+```
+浏览器 ──HTTP──> server.py（标准库 http.server）
+                   ├── 静态：/、/static/<name>（白名单 + resolve 校验）
+                   ├── JSON：/api/health、/api/runs、/api/runs/{id}、/api/kline/{code}
+                   ├── 对话：POST /api/chat → 202 + run（后台线程执行，不阻塞请求）
+                   └── 事件：GET /api/runs/{id}/events（SSE：snapshot → event* → done）
+                                  ↑
+                        runs.py：事件带单调 seq、订阅按 seq 去重、run 落盘 data/runs/*.json
+                                  ↑
+                   service.py：chat_with_trace 的 sink → RunManager；工具输出经 serialize 转严格 JSON
+```
+
+**为什么用标准库**：`tests/test_project_layout.py` 禁止 `src/` 引入 fastapi/uvicorn/streamlit，
+本地单人场景 `http.server` + SSE 足够，也保证离线可用、零新依赖。
+
+**SSE 契约**：帧格式 `id: <seq>\nevent: <type>\ndata: <json>\n\n`，只有 `event` 帧带 `id`；
+15 秒无事件写 `: ping` 注释行；`done` 之后服务端断连，前端必须 `close()`，否则浏览器每 3 秒重连一次。
+
+**刷新恢复**：`RunManager` 在内存里保留事件，`subscribe` 先回放 snapshot 再推增量
+（同一把锁内完成，按 `seq` 去重），所以刷新页面只是重连事件流，分析不会重跑。
+落盘里 `queued/running` 的 run 在启动时被标成 failed（`服务重启，运行中断`），
+否则前端会把它当成仍在进行、永久禁用输入框。
+
+**安全基线**：只绑本机；`Host` / `Origin` 必须指向 `127.0.0.1` 或 `localhost`（否则 403）；
+请求体上限 1 MiB、单条消息上限 32,000 字符；错误响应只回异常类型名，不回堆栈；
+模型输出在前端一律先转义再渲染 Markdown（`md.js`），`index.html` 另有 CSP 兜底。
+
+**前端**：零构建、零外链，`window.SA` 命名空间下 `md.js`（Markdown）/
+`kline.js`（手写 SVG K 线）/ `result.js`（结果工作区）/ `app.js`（对话流与 SSE）。
+行情色只出现在结果区（涨红跌绿），状态色只出现在对话流。

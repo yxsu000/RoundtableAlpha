@@ -515,7 +515,7 @@
       {
         key: "overview",
         label: "概览",
-        html: '<div class="grid2">' + decisionCard(payload) + klineCard("近 250 个交易日") + "</div>" +
+        html: decisionCard(payload) + klineCard() +
           debateSummary(payload) + eventsCard(payload) +
           '<div class="grid2">' + analystsSummary(payload) + factsCard(payload.facts) + "</div>"
       },

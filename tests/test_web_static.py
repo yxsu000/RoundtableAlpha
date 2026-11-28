@@ -22,7 +22,7 @@ STATIC = ROOT / "src" / "web" / "static"
 
 
 def test_static_files_present():
-    for name in ("index.html", "styles.css", "app.js", "md.js"):
+    for name in ("index.html", "styles.css", "md.js", "kline.js", "result.js", "app.js"):
         assert (STATIC / name).is_file(), name
 
 
@@ -43,7 +43,7 @@ def test_scripts_are_classic_and_ordered():
     html = (STATIC / "index.html").read_text(encoding="utf-8")
     assert 'type="module"' not in html
     order = [name.rsplit("/", 1)[-1] for name in re.findall(r"""<script src="([^"]+)""", html)]
-    assert order.index("md.js") < order.index("app.js")
+    assert order.index("md.js") < order.index("kline.js") < order.index("result.js") < order.index("app.js")
 
 
 def test_index_has_csp():

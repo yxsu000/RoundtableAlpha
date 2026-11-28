@@ -667,6 +667,13 @@
   }
 
   function renderWorkspace(run) {
+    // 结构化结果（评级 / K 线 / 辩论 / 指标）交给 result.js；它不在时退回纯文本，
+    // 保证静态资源缺一个也不会把整个工作区搞白。
+    if (SA.result && typeof SA.result.render === "function") {
+      SA.result.render(dom.ws, run, { onPick: fillInput });
+      return;
+    }
+
     var result = (run && run.result) || {};
     var payload = result.payload || {};
     var stock = payload.stock || {};

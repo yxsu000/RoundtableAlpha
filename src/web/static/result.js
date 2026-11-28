@@ -222,6 +222,21 @@
         activate(workspace, this.getAttribute("data-tab"));
       });
     }
+    var sides = workspace.querySelectorAll("[data-debate-side]");
+    for (var j = 0; j < sides.length; j++) {
+      sides[j].addEventListener("click", function () {
+        var side = this.getAttribute("data-debate-side");
+        var box = this.parentNode;
+        while (box && !(box.getAttribute && box.getAttribute("data-debate") !== null)) box = box.parentNode;
+        if (!box) return;
+        box.setAttribute("data-side", side);
+        var peers = box.querySelectorAll("[data-debate-side]");
+        for (var k = 0; k < peers.length; k++) {
+          peers[k].setAttribute("aria-pressed",
+            peers[k].getAttribute("data-debate-side") === side ? "true" : "false");
+        }
+      });
+    }
   }
 
   function activate(workspace, key) {
@@ -289,30 +304,14 @@
     var debate = payload.debate || {};
     var bull = debate.bull || [];
     var bear = debate.bear || [];
-    var rounds = Math.max(bull.length, bear.length);
-    var blocks = [];
-    for (var round = 1; round <= rounds; round++) {
-      blocks.push('<div class="card card-pad"><h3>第 ' + round + ' 轮</h3><div class="debate">' +
-        speechAt("bull", bull, "看涨研究员", round) +
-        speechAt("bear", bear, "看跌研究员", round) + "</div></div>");
-    }
-    return blocks.join("");
+    if (!bull.length && !bear.length) return card("多空辩论", "", caption(NA));
+    var total = maxRound(bull, bear);
+    return card("多空辩论", "按轮次通读 · 可切换立场",
+      debateWrapper(bull, bear,
+        debateRoundsSide("bull", bull, "看涨研究员", total) +
+        debateRoundsSide("bear", bear, "看跌研究员", total)));
   }
 
-  function speechAt(stance, list, name, round) {
-    var match = null;
-    for (var i = 0; i < list.length; i++) {
-      if (Number(list[i].round) === round) {
-        match = list[i];
-        break;
-      }
-    }
-    var label = stance === "bull" ? "bull" : "bear";
-    var html = '<div class="speech ' + label + '"><h4><span class="dot tone-' + label +
-      '"></span><span class="name">' + esc(name) + "</span>" +
-      (match ? '<span class="round num">第 ' + esc(match.round) + " 轮</span>" : "") + "</h4>";
-    return html + (match ? mdBlock(match.text) : '<div class="missing">' + NA + "</div>") + "</div>";
-  }
 
   function decisionCard(payload) {
     var rating = payload.rating || {};
@@ -346,19 +345,66 @@
     return card("最终决策", "评级 · 置信度 · 执行策略", html);
   }
 
+  /* ── 多空辩论：一个切换器，单侧通读 ─────────────────────── */
+
+  function debateSwitch(bull, bear) {
+    function button(side, label, list) {
+      var pressed = side === "bull";
+      return '<button type="button" data-debate-side="' + side + '" aria-pressed="' + pressed + '">' +
+        '<span class="sw ' + side + '"></span>' + esc(label) +
+        (list && list.length ? '<span class="n num">' + list.length + " 段</span>" : "") + "</button>";
+    }
+    return '<div class="debate-switch" role="group" aria-label="切换看涨/看跌观点">' +
+      button("bull", "看涨观点", bull) + button("bear", "看跌观点", bear) + "</div>";
+  }
+
+  function debateWrapper(bull, bear, bodyHtml) {
+    return '<div class="debate" data-debate data-side="bull">' +
+      debateSwitch(bull, bear) + '<div class="debate-body">' + bodyHtml + "</div></div>";
+  }
+
+  function maxRound(bull, bear) {
+    var total = 0;
+    [bull, bear].forEach(function (list) {
+      (list || []).forEach(function (item) {
+        total = Math.max(total, Number(item && item.round) || 0);
+      });
+    });
+    return total;
+  }
+
+  function debateRoundsSide(stance, list, name, total) {
+    var label = stance === "bull" ? "bull" : "bear";
+    var blocks = [];
+    for (var round = 1; round <= Math.max(1, total); round++) {
+      var match = null;
+      for (var i = 0; i < list.length; i++) {
+        if (Number(list[i].round) === round) { match = list[i]; break; }
+      }
+      blocks.push('<div class="card card-pad"><h3>第 ' + round + " 轮</h3>" +
+        '<div class="speech ' + label + '"><h4><span class="dot tone-' + label +
+        '"></span><span class="name">' + esc(name) + '</span><span class="round num">第 ' +
+        round + " 轮</span></h4>" +
+        (match ? mdBlock(match.text) : '<div class="missing">' + NA + "</div>") + "</div></div>");
+    }
+    return '<div class="side" data-side="' + stance + '">' + blocks.join("") + "</div>";
+  }
+
+  function debateLastSide(stance, list, name) {
+    return '<div class="side" data-side="' + stance + '">' +
+      speech(stance, list, name) + "</div>";
+  }
+
   function debateSummary(payload) {
     var debate = payload.debate || {};
     var bull = debate.bull || [];
     var bear = debate.bear || [];
     if (!bull.length && !bear.length) return card("多空辩论", "末轮发言", caption(NA));
 
-    var lastRound = 0;
-    [bull, bear].forEach(function (list) {
-      if (list.length) lastRound = Math.max(lastRound, Number(list[list.length - 1].round) || 0);
-    });
+    var lastRound = maxRound(bull, bear);
     return card("多空辩论", lastRound ? "第 " + lastRound + " 轮 · 末轮发言" : "末轮发言",
-      '<div class="debate">' + speech("bull", bull, "看涨研究员") +
-      speech("bear", bear, "看跌研究员") + "</div>");
+      debateWrapper(bull, bear,
+        debateLastSide("bull", bull, "看涨研究员") + debateLastSide("bear", bear, "看跌研究员")));
   }
 
   function eventsCard(payload) {

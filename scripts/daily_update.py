@@ -8,6 +8,7 @@ from pathlib import Path
 import argparse
 from datetime import datetime
 import json
+import time
 
 # 设置控制台编码
 if sys.platform == 'win32':
@@ -118,10 +119,20 @@ def main():
         print("股票池: 全部股票（从 dim_stock 读取）")
     print("="*60)
 
-    # 缓存只按 mtime 判过期，过期文件不会被复用，顺手清扫一次
+    # 缓存只按 mtime 判过期，过期文件不会被复用，顺手清扫一次。
+    # 但工作区对批量删除有保护（单轮 50 个），一次扫掉几千个会被拦下来、
+    # 连更新一起失败——过期文件多了就跳过清扫，留给人工处理。
     cache_ttl_seconds = 4 * 3600
-    removed = purge_expired_cache("./data/cache/akshare", ttl_seconds=cache_ttl_seconds)
-    logger.info(f"清理过期缓存 {removed} 个")
+    cache_dir = Path("./data/cache/akshare")
+    expired = 0
+    if cache_dir.is_dir():
+        cutoff = time.time() - cache_ttl_seconds
+        expired = sum(1 for f in cache_dir.glob("*.parquet") if f.stat().st_mtime < cutoff)
+    if expired > 40:
+        logger.warning(f"过期缓存 {expired} 个，超过单轮清理上限，本次跳过清扫（不影响更新）")
+    else:
+        removed = purge_expired_cache(cache_dir, ttl_seconds=cache_ttl_seconds)
+        logger.info(f"清理过期缓存 {removed} 个")
 
     result = DailyUpdatePipeline(db_path=args.db_path).run(
         trade_date=args.trade_date,

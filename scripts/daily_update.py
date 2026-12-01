@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from src.data.pipelines.daily_update_pipeline import DailyUpdatePipeline
 from src.data.collectors.base import purge_expired_cache
+from src.utils.paths import akshare_cache_dir
 from src.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -123,7 +124,7 @@ def main():
     # 但工作区对批量删除有保护（单轮 50 个），一次扫掉几千个会被拦下来、
     # 连更新一起失败——过期文件多了就跳过清扫，留给人工处理。
     cache_ttl_seconds = 4 * 3600
-    cache_dir = Path("./data/cache/akshare")
+    cache_dir = akshare_cache_dir()
     expired = 0
     if cache_dir.is_dir():
         cutoff = time.time() - cache_ttl_seconds

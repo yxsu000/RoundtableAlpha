@@ -63,7 +63,6 @@ class BootstrapPipeline:
             max_retries=3,
             base_delay=1.0,
             request_interval=(0.1, 0.3),
-            cache_dir="./data/cache/akshare",
             cache_ttl_hours=4.0,
         )
         self.cleaner = DataCleaner()

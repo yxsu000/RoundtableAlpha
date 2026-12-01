@@ -196,7 +196,7 @@ stock_analysis/
 ├── data/                       # 数据目录（gitignore）
 │   ├── warehouse/stock.duckdb  # DuckDB 本地仓库（主路径）
 │   ├── runs/                   # Web 每次运行的 JSON（事件与结果，gitignore）
-│   ├── cache/akshare/          # 采集器文件缓存（TTL 4h，过期即删）
+│   ├── cache/                  # 旧采集缓存（已迁至 ~/.cache/stock_analysis/akshare）
 │   └── memory/                 # 运行时记忆（辩论/风控经验）
 ├── src/
 │   ├── conversation/           # 对话层（意图识别 + 工具分发）

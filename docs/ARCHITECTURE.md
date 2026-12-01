@@ -106,9 +106,12 @@ reports.events_block()                     # 渲染成区块，标注哪些事�
 
 - **主路径是 DuckDB 本地仓**（`data/warehouse/stock.duckdb`），AKShare 只补缺失的实时/资金面。
 - 入口固定 `from src.data import get_data_source`，返回 `UnifiedDataSource` 单例。
-- 采集器带**文件缓存**（`data/cache/akshare/*.parquet`，默认 TTL 4 小时）：
-  读缓存时按 mtime 判过期，过期即 `unlink`；`scripts/daily_update.py` 启动时再按 TTL 全量清扫一次。
-  历史教训：只判过期不删除，4 个月累积了 219,406 个文件 / 1.8G。
+- 采集器带**文件缓存**（默认 `~/.cache/stock_analysis/akshare/*.parquet`，TTL 4 小时，
+  可用 `SA_CACHE_DIR` 覆盖）：读缓存时按 mtime 判过期，过期即 `unlink`；`scripts/daily_update.py`
+  启动时再按 TTL 全量清扫一次。
+  历史教训一：只判过期不删除，4 个月累积了 219,406 个文件 / 1.8G。
+  历史教训二：缓存放在工作区里时，清扫一次要删几千个文件，会撞上工作区的批量删除保护
+  （单轮 50 个），整条更新跟着失败；因此缓存根目录固定在 `~/.cache`，不要写回 `data/`。
 - 运维脚本：`init_warehouse.py`（全量建仓）、`daily_update.py`（每日增量：个股日K + 指数日K）、
   `backfill_financials.py` / `backfill_industry.py` / `backfill_valuation.py`（历史回补）。
 - **估值（PE/PB）单独一条链路**：`fact_stock_valuation` 里的历史与当日数据全部来自

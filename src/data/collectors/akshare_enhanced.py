@@ -10,11 +10,12 @@ AKShare 增强采集器
 import time
 import random
 from datetime import datetime, date
-from typing import Optional
+from typing import Any, Optional
 
 import pandas as pd
 
 from src.data.collectors.akshare import AkShareCollector
+from src.data.collectors.base import _DEFAULT_CACHE
 from src.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -64,7 +65,7 @@ class EnhancedAkShareCollector(AkShareCollector):
         max_retries: int = 4,
         base_delay: float = 1.5,
         request_interval: tuple = None,
-        cache_dir: Optional[str] = "./data/cache/akshare",
+        cache_dir: Any = _DEFAULT_CACHE,
         cache_ttl_hours: float = 4.0,
         adaptive_throttle: bool = True,
     ):

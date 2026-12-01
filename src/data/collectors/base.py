@@ -15,8 +15,12 @@ from datetime import datetime
 import pandas as pd
 
 from src.utils.logger import get_logger
+from src.utils.paths import akshare_cache_dir
 
 logger = get_logger(__name__)
+
+#: 未显式传 cache_dir 时用它，实例化时再解析成真实路径（支持 SA_CACHE_DIR）
+_DEFAULT_CACHE = object()
 
 
 def purge_expired_cache(cache_dir, ttl_seconds: float) -> int:
@@ -48,7 +52,7 @@ class BaseCollector:
         max_retries: int = 3,
         base_delay: float = 1.0,
         request_interval: tuple = (0.5, 1.5),
-        cache_dir: Optional[str] = "./data/cache/akshare",
+        cache_dir: Any = _DEFAULT_CACHE,
         cache_ttl_hours: float = 4.0,
     ):
         """
@@ -56,12 +60,15 @@ class BaseCollector:
             max_retries: 最大重试次数
             base_delay: 重试基础延迟（秒），指数退避
             request_interval: 请求间随机延迟范围（秒）
-            cache_dir: 本地文件缓存目录（None 禁用）
+            cache_dir: 本地文件缓存目录（None 禁用；不传则用 ~/.cache/stock_analysis/akshare，
+                可用环境变量 SA_CACHE_DIR 覆盖）
             cache_ttl_hours: 缓存过期时间（小时）
         """
         self.max_retries = max_retries
         self.base_delay = base_delay
         self.request_interval = request_interval
+        if cache_dir is _DEFAULT_CACHE:
+            cache_dir = str(akshare_cache_dir())
         self.cache_dir = Path(cache_dir) if cache_dir else None
         self.cache_ttl_seconds = cache_ttl_hours * 3600
 

@@ -2,7 +2,7 @@
 
 本地运行的 A 股分析系统：用自然语言提需求，量化引擎算指标，多智能体 LLM 做研判，结果同时从命令行和浏览器工作台输出。
 
-[![Python](https://img.shields.io/badge/python-3.10%2B-blue.svg)](#环境要求)
+[![Python](https://img.shields.io/badge/python-3.11%2B-blue.svg)](#环境要求)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
 > **免责声明**：本项目仅供学习与研究，不构成任何投资建议。行情数据来自公开渠道，可能延迟或缺失；LLM 生成的评级和结论可能出错。股市有风险，决策请自行判断。
@@ -100,7 +100,7 @@
 
 ### 环境要求
 
-- Python **3.10+**（开发与验证环境为 Python 3.12）
+- Python **3.11+**（开发与验证环境为 Python 3.12）
 - 可访问公网（AKShare / 东方财富 / 腾讯 / 百度股市通 / DeepSeek）
 - 一个 OpenAI 兼容协议的 LLM API Key。**Key 不能为空**，否则初始化阶段就会失败；Key 无效或服务不可达时程序仍会启动，只是深度分析、追问、新闻解读不可用
 
@@ -116,7 +116,7 @@ cd stock_analysis
 ```bash
 conda create -n stock_analysis python=3.12 -y
 conda activate stock_analysis
-pip install -r requirements.txt
+pip install -r requirements.txt -c constraints.txt
 ```
 
 依赖清单（`requirements.txt`）：`akshare`、`requests`、`pandas`、`numpy`、`pyarrow`、`duckdb`、`openai`、`tavily-python`、`pyyaml`、`python-dotenv`、`loguru`、`pydantic`、`rich`、`rank-bm25`、`pytest`。
@@ -375,7 +375,7 @@ python -m pytest tests/ -q
 python -m pytest tests/ -m live
 ```
 
-**当前状态（2026-12-02 实测）**：默认命令有 **14 个已知失败用例**，集中在 `tests/test_multi_agent.py`、`tests/test_researcher_debate.py`、`tests/test_data/test_processors.py`、`tests/test_data/test_collectors.py` 与 `tests/test_analysis/test_indicators.py`。从报错看主要是实现演进后测试未同步（mock 字段改名、容差过紧、私有方法重命名），不代表运行时会出错，但说明测试与实现存在漂移。项目尚未接入 CI，改动时请确保失败数不增加。
+**当前状态（2026-12-02 实测）**：默认命令 **0 个失败**；`live` 用例默认跳过，其中包含需要真实网络的采集器集成测试。项目尚未接入 CI，改动时请确保默认套件保持全绿。
 
 另有 6 个验收脚本，覆盖数值单位、契约、趋势、数据、离线与历史修复点：
 

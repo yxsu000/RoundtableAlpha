@@ -111,7 +111,7 @@ class TestPositionAnalyzer:
         assert position.market_value == 190000.0
         assert position.cost_value == 180000.0
         assert position.profit == 10000.0
-        assert position.profit_pct == pytest.approx(0.0555, rel=1e-3)
+        assert position.profit_pct == pytest.approx(1 / 18)
 
     def test_analyze_summary(self):
         """测试持仓概况分析"""

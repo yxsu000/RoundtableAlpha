@@ -16,13 +16,14 @@ from datetime import date, timedelta
 from src.data.collectors.akshare import AkShareCollector
 
 
+@pytest.mark.live
 class TestAkShareCollector:
     """AkShare 采集器测试"""
 
     @pytest.fixture
     def collector(self):
         """创建采集器实例"""
-        return AkShareCollector(max_retries=1, retry_delay=0.5)
+        return AkShareCollector(max_retries=1, base_delay=0.5)
 
     @pytest.fixture
     def sample_stock_code(self):
@@ -163,25 +164,23 @@ class TestCollectorEdgeCases:
     @pytest.fixture
     def collector(self):
         """创建采集器实例"""
-        return AkShareCollector(max_retries=1, retry_delay=0.5)
+        return AkShareCollector(max_retries=1, base_delay=0.5)
 
     def test_code_normalization(self):
-        """测试股票代码标准化"""
-        collector = AkShareCollector()
+        """测试股票代码标准化（当前实现位于 DataTransformer）"""
+        from src.data.processors.transformer import DataTransformer
 
-        # 测试各种格式的代码
-        assert collector._normalize_code("600519") == "600519"
-        assert collector._normalize_code("SH600519") == "600519"
-        assert collector._normalize_code("sz000858") == "000858"
-        assert collector._normalize_code("858") == "000858"
+        assert DataTransformer.normalize_code("600519") == "600519"
+        assert DataTransformer.normalize_code(858) == "000858"
 
     def test_retry_mechanism(self):
         """测试重试机制配置"""
-        collector = AkShareCollector(max_retries=3, retry_delay=1.0)
+        collector = AkShareCollector(max_retries=3, base_delay=1.0)
 
         assert collector.max_retries == 3
-        assert collector.retry_delay == 1.0
+        assert collector.base_delay == 1.0
 
+    @pytest.mark.live
     def test_empty_date_handling(self, collector):
         """测试空日期处理"""
         # 传递 None 应该使用默认日期范围

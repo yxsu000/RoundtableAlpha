@@ -107,7 +107,7 @@
 ### 1. 获取代码
 
 ```bash
-git clone https://github.com/yxsu000/stock_analysis.git
+git clone https://github.com/yxsu000/RoundtableAlpha.git
 cd stock_analysis
 ```
 

@@ -173,7 +173,10 @@ def check_valuation_pk(adapter):
         ok("估值表主键", str(cols))
 
     # PE 应来自 baidu_ttm：抽样比对
-    market = adapter.get_market_daily()
+    # 用最新交易日而不是写死日期：行情表的 PE 是 "该日或之前最近一条" 估值，
+    # 写死日期会随每日更新推进而和行情表取到不同日期的值（假失败）。
+    target_date = adapter.get_latest_trading_date()
+    market = adapter.get_market_daily(target_date)
     sample = market.dropna(subset=["pe"]).head(5)
     mismatch = []
     for _, row in sample.iterrows():
@@ -183,7 +186,7 @@ def check_valuation_pk(adapter):
             WHERE code = ? AND source = 'baidu_ttm' AND trade_date <= ?
             ORDER BY trade_date DESC LIMIT 1
             """,
-            [row["code"], "2026-11-23"],
+            [row["code"], str(target_date)],
         )
         if got is None or abs(float(got) - float(row["pe"])) > 1e-6:
             mismatch.append(row["code"])

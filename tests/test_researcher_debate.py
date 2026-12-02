@@ -31,6 +31,9 @@ def create_mock_llm():
 class MockLLMClient:
     """模拟LLM客户端（用于测试）"""
 
+    def chat_with_system_structured(self, system_prompt, user_message, schema, **kwargs):
+        return None
+
     def chat_with_system(self, system_prompt: str, user_message: str) -> str:
         """模拟对话"""
         if "看涨" in system_prompt or "Bull" in system_prompt:

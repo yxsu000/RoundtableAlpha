@@ -91,6 +91,7 @@ def mock_llm_client():
             return "分析完成。"
 
     client.chat_with_system = mock_chat
+    client.chat_with_system_structured = Mock(return_value=None)
     return client
 
 

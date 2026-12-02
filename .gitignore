@@ -113,3 +113,7 @@ results/
 
 # pytest 临时目录（沙箱下 /tmp 的 mkdir 会被拦，需用 --basetemp 指到工作区）
 .pytest_tmp/
+
+# 本地分析报告与运行时记忆（不发布）
+/.deepcheck.md
+/memory/

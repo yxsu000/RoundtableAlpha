@@ -200,7 +200,7 @@ rmdir practice
 | 项 | 为什么不删 |
 |---|---|
 | `interact_simple.py` | 与 `interact.py` 功能重叠，但它是唯一支持"一句话即走"的入口，`.env` 里没有交互也能用；`USAGE.md` 仍在引用。若要减，应合并进 `interact.py --once`，而不是直接删 |
-| `docs/superpowers/plans/*`（4 份，1,715 行） | 是 11 月三次重构的**执行记录**（含决策理由与验收数字），有追溯价值。建议移到 `docs/archive/plans/`，不要删 |
+| `docs/superpowers/plans/*`（4 份，1,715 行） | 是 11 月三次重构的**执行记录**（含决策理由与验收数字），有追溯价值。建议移到 `docs/archive/plans/`，不要删（2026-12-02 已按公开要求从 HEAD 移除） |
 | `src/agent/` 之外那 12 处 `data/` 判断 | README 里的 `data/raw|processed|merged` 是文档过期，不代表有代码残留 |
 | `tests/test_debate_live.py` / `test_workflow.py` | 既有的 `14 failed / 12 errors` 基线里包含它们，属于已知问题，清理动作不应顺手改测试基线 |
 | `docs/intent_stats.md` | 功能仍活（意图统计 + `export_report`），只需核对，不必归档 |

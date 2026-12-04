@@ -285,6 +285,9 @@ class WebRequestHandler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-cache")
         self.send_header("Connection", "close")
         self.send_header("X-Accel-Buffering", "no")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
         self.end_headers()
         self.close_connection = True
 
@@ -364,6 +367,11 @@ class WebRequestHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("Connection", "close")
+        # 本地单用户服务，仍补齐基础安全头：禁止被嵌套进 iframe、禁止 MIME 嗅探、
+        # 跨域时不带 Referer。页面自身另有 CSP meta 兜底。
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
         self.end_headers()
         # 一次连接一条请求：显式关闭，避免未读完的请求体污染下一条请求。
         self.close_connection = True

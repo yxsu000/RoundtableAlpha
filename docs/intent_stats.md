@@ -49,7 +49,7 @@ Agent 模块内置了意图识别统计功能，用于监控和优化规则匹�
 |------|------|
 | `intent_distribution` | 意图类型分布（analyze/screen/compare 等） |
 | `top_rule_patterns` | 最常用的规则模式 |
-| `failed_samples` | 规则匹配失败的输入样本（最多 100 条） |
+| `failed_inputs` | 规则匹配失败的输入样本（最多 100 条） |
 
 ## 使用方法
 
@@ -103,7 +103,7 @@ stats = get_intent_stats()
 
 # 访问详细数据
 print(f"规则匹配率：{stats.rule_match_count / stats.total_requests * 100:.1f}%")
-print(f"失败样本：{stats.failed_samples[:5]}")  # 查看前 5 个失败样本
+print(f"失败样本：{stats.failed_inputs[:5]}")  # 查看前 5 个失败样本
 ```
 
 ### 3. 导出报告
@@ -183,15 +183,20 @@ triggers = ['详细', '分析', '看看', '研究', '诊断', '排名']
 | `screen_stocks` | 选股筛选 |
 | `compare_stocks` | 股票对比 |
 | `market_overview` | 市场概览 |
+| `portfolio_analyze` | 持仓分析 |
+| `multi_agent_analyze` | 多智能体深度分析 |
 | `screen_analyze` | 分析选股结果中的第 N 只 |
 | `screen_info` | 查询选股结果信息 |
 | `screen_compare` | 对比选股结果 |
 | `follow_up_context` | 基于上下文的追问 |
 | `follow_up_recent` | 基于最近股票的追问 |
+| `llm_extracted_code` | 规则命中意图但代码无效，由 LLM 补出代码 |
+| `none` | 规则未命中任何模式 |
 
 ## 注意事项
 
-1. **隐私保护**：失败样本仅保存输入文本和意图类型，不保存完整对话历史
+1. **隐私保护**：失败样本保存的是**用户原始输入文本**和意图类型，不保存完整对话历史。
+   `intent_stats_report.json` 写在仓库根目录并已被 `.gitignore` 忽略——不要提交它，也不要在公开场合贴出内容。
 2. **内存限制**：最多保存 100 条失败样本，超出后自动丢弃最早的
 3. **性能影响**：统计功能开销极小（微秒级），不影响正常使用
 4. **报告覆盖**：每次程序退出会覆盖之前的报告文件，如需保留请手动备份

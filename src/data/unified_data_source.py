@@ -214,8 +214,9 @@ class UnifiedDataSource:
                 if not df.empty:
                     self._stats["duckdb_hits"] += 1
                     return df
-            except Exception:
-                pass
+            except Exception as exc:
+                # 本地仓读失败不应中断查询：记一笔后回落到在线源
+                logger.debug(f"DuckDB 读取指数日K失败，回落在线源: {exc}")
 
         try:
             sd = str(start_date) if start_date else None

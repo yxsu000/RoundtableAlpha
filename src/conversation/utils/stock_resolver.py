@@ -274,8 +274,9 @@ class StockResolver:
             try:
                 info = self.adapter.get_stock_info(code)
                 return info.get("name")
-            except Exception:
-                pass
+            except Exception as exc:
+                # 查不到名称时返回 None，由上层决定是否只用代码展示
+                logger.debug(f"查询股票名称失败 {code}: {exc}")
 
         return None
 

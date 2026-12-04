@@ -229,8 +229,9 @@ class MultiAgentAnalyzeTool(BaseTool):
             try:
                 stock_info = self.adapter.get_stock_info(code)
                 stock_name = stock_info.get("name", "")
-            except Exception:
-                pass
+            except Exception as exc:
+                # 名称只是展示用，取不到就留空，不影响分析主流程
+                logger.debug(f"获取股票名称失败 {code}: {exc}")
 
             start_time = datetime.now()
 

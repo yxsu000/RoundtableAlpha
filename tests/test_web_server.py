@@ -171,6 +171,31 @@ def test_static_index_served_and_traversal_blocked(server):
     assert _request(hp, "GET", "/static/%2e%2e%2fpyproject.toml", raw=True)[0] == 404
 
 
+def test_responses_carry_basic_security_headers(server):
+    """页面与 API 都要带 nosniff / DENY / no-referrer，避免被嵌套或 MIME 嗅探。"""
+    hp = server[1]
+    conn = http.client.HTTPConnection(hp, timeout=5)
+    try:
+        conn.request("GET", "/")
+        resp = conn.getresponse()
+        resp.read()
+        assert resp.getheader("X-Content-Type-Options") == "nosniff"
+        assert resp.getheader("X-Frame-Options") == "DENY"
+        assert resp.getheader("Referrer-Policy") == "no-referrer"
+    finally:
+        conn.close()
+
+    conn = http.client.HTTPConnection(hp, timeout=5)
+    try:
+        conn.request("GET", "/api/health")
+        resp = conn.getresponse()
+        resp.read()
+        assert resp.getheader("X-Content-Type-Options") == "nosniff"
+        assert resp.getheader("X-Frame-Options") == "DENY"
+    finally:
+        conn.close()
+
+
 def test_foreign_origin_post_is_rejected(server):
     status, _ = _request(
         server[1],

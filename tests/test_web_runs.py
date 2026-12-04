@@ -107,3 +107,21 @@ def test_restart_marks_orphaned_running_runs_as_failed(tmp_path):
     assert frames[-1][1] == {"status": "failed"}
     # 槽位是空的，可以继续提交新任务
     assert manager.submit({}, lambda sink: {"ok": 1}).status in ("queued", "running", "completed")
+
+
+def test_prune_keeps_only_newest_runs(tmp_path):
+    """data/runs 不设上限会无限增长：超出 keep 后只删最旧的，且坏文件不影响清理。"""
+    root = tmp_path / "runs"
+    store = RunStore(root)
+    base = dict(kind="chat", status="completed", events=[], result=None, error=None,
+                created_at=1.0, finished_at=1.0)
+    for day in range(1, 6):
+        store.save(Run(id=f"2026010{day}-000000-aaaaaa", request={"text": str(day)}, **base))
+    (root / "20260106-000000-bbbbbb.json").write_text("{不是 JSON", encoding="utf-8")
+
+    assert store.prune(keep=3) == 3
+    left = sorted(p.stem for p in root.glob("*.json"))
+    assert left == ["20260104-000000-aaaaaa", "20260105-000000-aaaaaa",
+                    "20260106-000000-bbbbbb"]
+    # 数量未超上限时不动任何文件
+    assert store.prune(keep=10) == 0

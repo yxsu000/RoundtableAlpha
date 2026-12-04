@@ -158,6 +158,8 @@ cp config/config.yaml.example config/config.yaml
 
 > DeepSeek 的思考模式**默认开启**：要关必须显式写 `thinking: false`。思考模式下 `temperature` 不生效，且思维链与正文共用 `max_tokens`。`deepseek-chat` / `deepseek-reasoner` 已于 2026-07-24 废弃，请使用当前可用模型名（本仓库示例为 `deepseek-flash`）。
 
+> `create_llm_client(provider=...)` 的预设提供商（`openai` / `deepseek` / `kimi` / `minimax`）只提供端点与密钥环境变量，**不内置默认模型名**——必须显式传 `model` 或设置 `LLM_MODEL`，否则直接报错，不会拿一个过期型号去撞端点。
+
 ### 4. 初始化数据仓（必做，仓库不含数据）
 
 ```bash
@@ -289,7 +291,7 @@ stock_analysis/
 │   │   └── static/              # 原生前端（index / app / result / kline / md / css）
 │   └── utils/                   # 日志、缓存、路径、错误处理
 ├── scripts/                     # 12 个脚本：建仓、每日更新、回补、6 个验收脚本
-├── tests/                       # pytest 用例（21 个测试模块）
+├── tests/                       # pytest 用例（25 个测试模块）
 ├── docs/                        # 架构、设计、计划；archive/ 为历史方案
 └── examples/                    # 三个调用示例
 ```
@@ -358,7 +360,7 @@ AKShare 采集缓存放在 `~/.cache/stock_analysis/akshare`，不随工作区�
 | 路径 | 内容 | 是否入库 |
 |------|------|----------|
 | `data/warehouse/stock.duckdb` | 行情仓库 | 否 |
-| `data/runs/` | Web 每次运行的事件与结果 JSON | 否 |
+| `data/runs/` | Web 每次运行的事件与结果 JSON（最多保留最近 50 条） | 否 |
 | `data/memory/` | 辩论 / 风控经验记忆 | 否 |
 | `logs/` | 日志 | 否 |
 | `intent_stats_report.json` | 意图识别统计（退出时重写） | 否 |

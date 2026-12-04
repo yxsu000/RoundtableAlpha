@@ -312,8 +312,8 @@ class DailyUpdatePipeline:
         finally:
             try:
                 self.bs_collector._logout()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug(f"BaoStock 退出登录失败（可忽略）: {exc}")
             self.client.close()
 
         return result

@@ -106,8 +106,7 @@ def position_review():
 # 示例4：使用LLM进行分析
 def llm_analysis():
     """LLM分析示例"""
-    from src.llm import PromptManager, OpenAIClient
-    from src.config import config
+    from src.llm import PromptManager, create_llm_client
 
     # 创建Prompt管理器
     pm = PromptManager()
@@ -123,24 +122,21 @@ def llm_analysis():
         market_environment="2024年Q1市场震荡上行，沪深300涨幅3.2%"
     )
 
-    # 创建LLM客户端（需要配置API Key）
-    llm_config = config.get("llm.openai", {})
+    # 客户端从 .env / config.yaml 读取配置（LLM_API_KEY、LLM_BASE_URL、LLM_MODEL
+    # 或 llm.quick / llm.deep）。没配好时工厂会抛 ValueError，而不是静默返回空。
+    try:
+        client = create_llm_client()
+    except ValueError as exc:
+        print(f"未配置 LLM，跳过：{exc}")
+        return
 
-    if llm_config.get("api_key"):
-        client = OpenAIClient(
-            api_key=llm_config["api_key"],
-            model=llm_config.get("model", "gpt-4")
-        )
+    # 调用LLM
+    response = client.chat_with_system(
+        system_prompt="你是一位专业的A股投资顾问。",
+        user_message=prompt
+    )
 
-        # 调用LLM
-        response = client.chat_with_system(
-            system_prompt="你是一位专业的A股投资顾问。",
-            user_message=prompt
-        )
-
-        print(response)
-    else:
-        print("请先配置OpenAI API Key")
+    print(response)
 
 
 if __name__ == "__main__":

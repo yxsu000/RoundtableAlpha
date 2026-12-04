@@ -20,8 +20,14 @@ if sys.platform == 'win32':
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+import pytest
+
 from dotenv import load_dotenv
 load_dotenv()
+
+# 三个用例都要真实调用 LLM（create_llm_client + 辩论全程），
+# 没有网络或没有可用 key 时会抛 APIConnectionError，必须默认跳过。
+pytestmark = pytest.mark.live
 
 from src.agents.risk import (
     AggressiveAnalyst,

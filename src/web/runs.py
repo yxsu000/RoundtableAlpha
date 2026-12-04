@@ -27,6 +27,10 @@ RUN_ID_PATTERN = re.compile(r"^[0-9]{8}-[0-9]{6}-[0-9a-f]{6}$")
 #: 订阅者多久没收到事件就让上层写一行心跳（SSE 注释行）。
 HEARTBEAT_SECONDS = 15.0
 
+#: ``data/runs/`` 最多保留多少条落盘记录。深度分析一次约 200 KB，
+#: 不设上限会随使用无限增长；超出后按时间删最旧的。
+MAX_PERSISTED_RUNS = 50
+
 EventSink = Callable[[Dict[str, Any]], None]
 Work = Callable[[EventSink], Dict[str, Any]]
 
@@ -154,6 +158,30 @@ class RunStore:
         out.sort(key=_newest_first, reverse=True)
         return out
 
+    def prune(self, keep: int = MAX_PERSISTED_RUNS) -> int:
+        """只保留最新的 ``keep`` 条落盘记录，返回删除条数。
+
+        只删已落盘的 JSON，不动内存中的 run；正在进行的 run 不会被删，
+        因为它尚未写入终态文件（即便写了也是最新的一条）。
+        """
+        if keep <= 0 or not self.root.is_dir():
+            return 0
+        files = sorted(
+            self.root.glob("*.json"),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+        removed = 0
+        for path in files[keep:]:
+            try:
+                path.unlink()
+                removed += 1
+            except OSError:
+                logger.warning("清理旧 run 失败: %s", path)
+        if removed:
+            logger.info("已清理 %d 条旧运行记录（保留最近 %d 条）", removed, keep)
+        return removed
+
 
 def _newest_first(item: Dict[str, Any]) -> Tuple[float, str]:
     return (float(item.get("created_at") or 0.0), str(item.get("id") or ""))
@@ -249,6 +277,7 @@ class RunManager:
         if self._store is not None:
             try:
                 self._store.save(run)
+                self._store.prune()
             except Exception:  # noqa: BLE001 - 落盘失败不应让订阅者永久等待
                 logger.exception("保存 run 失败: %s", run.id)
         self._finish(run)

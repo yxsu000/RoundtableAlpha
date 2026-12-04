@@ -303,8 +303,9 @@ class FileCache:
         for file_path in self.cache_dir.glob("*.json"):
             try:
                 file_path.unlink()
-            except Exception:
-                pass
+            except Exception as exc:
+                # 删不掉就跳过：清理是尽力而为，但必须留痕，否则坏文件无从排查
+                logger.debug(f"清理缓存文件失败 {file_path}: {exc}")
 
     def cleanup_expired(self) -> int:
         """清理过期缓存"""
@@ -321,8 +322,8 @@ class FileCache:
                         file_path.unlink()
                         cleaned += 1
 
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug(f"跳过损坏或不可读的缓存文件 {file_path}: {exc}")
 
         return cleaned
 

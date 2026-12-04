@@ -231,7 +231,7 @@ adapter = IntegratedDataAdapter("./data/merged/stock_daily_integrated.parquet")
    python scripts/test_analysis.py
    ```
 
-详细数据管理参考 [数据目录文档](data/README.md)
+详细数据管理参考 `docs/ARCHITECTURE.md` 的数据层章节（本文档已归档，原链接 `data/README.md` 不存在）
 
 ---
 

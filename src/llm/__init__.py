@@ -146,25 +146,23 @@ def create_llm_client(
             )
 
     # 预设提供商配置
+    # 只保留端点与密钥环境变量，不内置默认模型名：各家模型命名变动频繁，
+    # 写死一个过期型号只会让调用方拿到 404/403，而不是清晰的配置错误。
     configs = {
         "openai": {
             "base_url": None,
-            "default_model": "gpt-4",
             "env_key": "OPENAI_API_KEY"
         },
         "deepseek": {
             "base_url": "https://api.deepseek.com",
-            "default_model": "deepseek-chat",
             "env_key": "DEEPSEEK_API_KEY"
         },
         "kimi": {
             "base_url": "https://api.moonshot.cn/v1",
-            "default_model": "moonshot-v1-8k",
             "env_key": "KIMI_API_KEY"
         },
         "minimax": {
             "base_url": "https://api.minimax.chat/v1",
-            "default_model": "abab6.5-chat",
             "env_key": "MINIMAX_API_KEY"
         },
     }
@@ -184,9 +182,15 @@ def create_llm_client(
     if not api_key:
         raise ValueError(f"请提供API Key，或设置环境变量 {config['env_key']}")
 
-    # 获取模型
+    # 获取模型（预设不再内置型号，必须显式指定或走 LLM_MODEL）
     if model is None:
-        model = config["default_model"]
+        model = os.getenv("LLM_MODEL")
+
+    if not model:
+        raise ValueError(
+            f"未指定模型名：预设提供商 {provider} 不内置默认型号，"
+            "请传入 model 参数或设置 .env 的 LLM_MODEL"
+        )
 
     # 获取base_url
     if base_url is None:
@@ -199,43 +203,6 @@ def create_llm_client(
         base_url=base_url,
         **kwargs
     )
-
-
-def list_available_models() -> dict:
-    """
-    列出可用的模型配置
-
-    Returns:
-        模型配置字典
-    """
-    import os
-
-    available = {}
-
-    # 检查通用配置
-    if os.getenv("LLM_API_KEY") and os.getenv("LLM_BASE_URL"):
-        available["custom"] = {
-            "base_url": os.getenv("LLM_BASE_URL"),
-            "model": os.getenv("LLM_MODEL", "未指定"),
-            "status": "已配置"
-        }
-
-    # 检查预设提供商
-    providers = {
-        "deepseek": "DEEPSEEK_API_KEY",
-        "kimi": "KIMI_API_KEY",
-        "openai": "OPENAI_API_KEY",
-        "minimax": "MINIMAX_API_KEY",
-    }
-
-    for name, env_key in providers.items():
-        if os.getenv(env_key):
-            available[name] = {
-                "api_key": os.getenv(env_key)[:10] + "...",
-                "status": "已配置"
-            }
-
-    return available
 
 
 def create_llm_pair() -> tuple:

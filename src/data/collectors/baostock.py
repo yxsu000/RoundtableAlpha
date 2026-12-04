@@ -104,5 +104,6 @@ class BaoStockCollector(BaseCollector):
     def __del__(self):
         try:
             self._logout()
-        except Exception:
-            pass
+        except Exception as exc:
+            # 解释器退出阶段对象可能已半销毁，logout 失败无副作用，留 debug 即可
+            logger.debug(f"BaoStock 退出登录失败（可忽略）: {exc}")

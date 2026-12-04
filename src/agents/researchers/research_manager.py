@@ -116,7 +116,7 @@ class ResearchManager(BaseAgent):
             schema=ResearchPlan
         )
 
-        if structured_result is not None:
+        if isinstance(structured_result, ResearchPlan):
             # 结构化输出成功
             content = render_research_plan(structured_result)
             action_map = {"买入": "buy", "持有": "hold", "卖出": "sell"}
@@ -141,6 +141,13 @@ class ResearchManager(BaseAgent):
             )
 
         # Fallback: 自由文本 + 正则解析
+        # 注意：非 None 但类型不对（自定义客户端返回 dict / Mock）也走这里，
+        # 不能当有效 ResearchPlan 用，否则 render/格式化会直接抛属性错误。
+        if structured_result is not None:
+            logger.warning(
+                "ResearchManager 结构化输出类型不符（%s），按自由文本处理",
+                type(structured_result).__name__,
+            )
         logger.info("ResearchManager 结构化输出失败，fallback 到自由文本模式")
         content = self.llm.chat_with_system(
             system_prompt=self.SYSTEM_PROMPT,
